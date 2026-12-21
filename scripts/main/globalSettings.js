@@ -309,6 +309,10 @@ function applySettingsFile(mySettings) {
             console.warn(CAT, `Key "${key}" not found in globalSettings. Ignoring.`);
         }
     }
+    // SAA 2.13.5 offered two misspellings that CLIPLoader rejects.
+    const encoder = String(globalSettings.api_model_file_text_encoder_type);
+    if (encoder === 'jiyimage') globalSettings.api_model_file_text_encoder_type = 'joyimage';
+    if (encoder === 'nubunax') globalSettings.api_model_file_text_encoder_type = 'minimax';
     migrateViewTagSettings(globalSettings);
 }
 
