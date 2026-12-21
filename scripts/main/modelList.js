@@ -481,7 +481,10 @@ function updateTextEncoderList(model_path_comfyui, model_path_webui, search_subf
     }
 
     // --- WebUI ---
-    const customWebUIPaths = resolveCustomPaths(['forge'], 'text_encoder');
+    const legacy = resolveCustomPaths(['forge'], 'text_encoder');
+    const customWebUIPaths = legacy.length ? legacy : resolveCustomPaths(['forge'], 'text_encoders');
+    // A missing encoder folder must also clear the previous scan.
+    TEXT_ENCODERS_WEBUI = [];
     if (customWebUIPaths.length > 0) {
         TEXT_ENCODERS_WEBUI = [
             ...scanMultipleDirectories(customWebUIPaths, search_subfolder, '.safetensors'),
