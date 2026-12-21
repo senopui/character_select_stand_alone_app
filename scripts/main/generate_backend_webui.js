@@ -138,7 +138,7 @@ function applyADetailer(payload, adetailer) {
         aDetailerArg['ad_mask_filter_method'] = slot.mask_filter_method;
         // Mask Preprocessing
         aDetailerArg['ad_dilate_erode'] = slot.dilate_erode;
-        aDetailerArg['ad_mask_merge_invert'] = slot.ask_merge_invert;
+        aDetailerArg['ad_mask_merge_invert'] = slot.mask_merge_invert;
         // Inpainting
         aDetailerArg['ad_mask_blur'] = slot.mask_blur;
         aDetailerArg['ad_denoising_strength'] = slot.denoise;                    
