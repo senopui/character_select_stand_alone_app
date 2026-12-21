@@ -823,12 +823,12 @@ const methodHandlers = {
   },
 
   // comfyui
-  'runComfyUI': (params)=> runComfyUI(...params),
-  'runComfyUI_Regional': (params)=> runComfyUI_Regional(...params),
-  'runComfyUI_ControlNet': (params)=> runComfyUI_ControlNet(...params),
-  'runComfyUI_MiraITU': (params)=> runComfyUI_MiraITU(...params),
-  'openWsComfyUI': (params)=> openWsComfyUI(...params),
-  'closeWsComfyUI': (params)=> closeWsComfyUI(params?.[0]),
+  'runComfyUI': (params, uuid) => runComfyUI({ ...params[0], uuid }),
+  'runComfyUI_Regional': (params, uuid) => runComfyUI_Regional({ ...params[0], uuid }),
+  'runComfyUI_ControlNet': (params, uuid) => runComfyUI_ControlNet({ ...params[0], uuid }),
+  'runComfyUI_MiraITU': (params, uuid) => runComfyUI_MiraITU({ ...params[0], uuid }),
+  'openWsComfyUI': (params, uuid) => openWsComfyUI(params[0], params[1], params[2], uuid),
+  'closeWsComfyUI': (params, uuid) => closeWsComfyUI(params?.[0], uuid),
   'cancelComfyUI': (_params, uuid)=> cancelComfyUI(uuid),
 
   // webui
@@ -860,7 +860,7 @@ const methodHandlers = {
   'taggerOffload': () => offloadImageTaggerCache(),
 
   // Python Tools Requests
-  'python_runComfyUI': (params) => python_runComfyUI(...params),
+  'python_runComfyUI': (params, uuid) => python_runComfyUI({ ...params[0], uuid }, params[1], params[2]),
   'python_runWebUI': (params) => python_runWebUI(...params),
 };
 

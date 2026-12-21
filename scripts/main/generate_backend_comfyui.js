@@ -1,4 +1,7 @@
-import { ipcMain, BrowserWindow, net } from 'electron';
+import { ipcMain, BrowserWindow } from 'electron';
+import { postJson, requestBytes } from './backendHttp.js';
+import { watchComfyResult } from './comfyCompletion.js';
+import { cancelById, jobDisappeared } from './comfyJobs.js';
 import { WebSocket } from 'ws';
 import * as wsService from '../webserver/back/wsService.js';
 import { makeBackendLockKey, tryAcquireBackendBusy, releaseBackendBusy, forceReleaseBackendBusy } from '../../main-common.js';
@@ -28,58 +31,51 @@ const comfyByPrompt = new Map();
 const COMFY_BUSY = 'Error: ComfyUI is busy, cannot run new generation, please try again later.';
 const COMFY_API_BUSY = 'Error: ComfyUI API is busy, cannot run new generation, please try again later.';
 
-let lastComfyBackend = null;
-
-function getComfyBackend(addr) {
+// Use a fresh session per acquired slot. A late close for one prompt must
+// never touch a new socket or a different owner using the same address.
+async function submitComfyJob(data, prepare, busy = COMFY_BUSY, pythonRun = false) {
+  const { addr } = data;
+  const owner = data.uuid || 'none';
   const key = makeBackendLockKey('ComfyUI', addr);
-  if (!comfyBackends.has(key)) {
-    const inst = new ComfyUI(crypto.randomUUID());
-    inst.addr = addr;
-    comfyBackends.set(key, inst);
-  }
-  return comfyBackends.get(key);
-}
-
-function rememberComfyPrompt(backend, result) {
-  try {
-    const parsed = JSON.parse(result);
-    if (parsed?.prompt_id) {
-      comfyByPrompt.set(String(parsed.prompt_id), backend);
-      lastComfyBackend = backend;
-    }
-  } catch {
-    // ignore non-JSON results
-  }
-}
-
-function resolveComfyBackend(prompt_id) {
-  const id = prompt_id == null ? '' : String(prompt_id);
-  if (id && comfyByPrompt.has(id)) {
-    return comfyByPrompt.get(id);
-  }
-  if (lastComfyBackend) {
-    return lastComfyBackend;
-  }
-  if (comfyBackends.size === 1) {
-    return comfyBackends.values().next().value;
-  }
-  return null;
-}
-
-async function beginComfyJob(generateData) {
-  const addr = generateData.addr;
-  const uuid = generateData.uuid || 'none';
-  const got = await tryAcquireBackendBusy('ComfyUI', addr, uuid);
-  if (!got.acquired) {
-    console.warn(CAT, COMFY_BUSY);
-    return { ok: false, error: COMFY_BUSY };
-  }
-  const backend = getComfyBackend(addr);
+  const acquired = await tryAcquireBackendBusy('ComfyUI', addr, owner);
+  if (!acquired.acquired) return busy;
+  const backend = new ComfyUI(crypto.randomUUID());
   backend.addr = addr;
-  backend.uuid = uuid;
-  backend.cancelMark = false;
-  lastComfyBackend = backend;
-  return { ok: true, backend, uuid, addr };
+  backend.uuid = owner;
+  backend.job = { key, addr, owner };
+  comfyBackends.set(key, backend);
+  try {
+    const workflow = applyOverrideVae(prepare(backend), data.forge_dtype);
+    backend.uuid = owner;
+    const result = await backend.run(workflow, pythonRun);
+    if (result.startsWith('Error')) {
+      await finishComfyJob(backend);
+      return result;
+    }
+    const id = JSON.parse(result)?.prompt_id;
+    if (typeof id !== 'string' || !id || id === '.' || id === '..' || comfyByPrompt.has(id)) {
+      throw new Error('Missing or ambiguous ComfyUI prompt ID');
+    }
+    backend.prompt_id = id;
+    comfyByPrompt.set(id, backend);
+    if (backend.cancelMark) {
+      await cancelJob(backend);
+      return 'Error: Cancelled';
+    }
+    return result;
+  } catch (error) {
+    await finishComfyJob(backend);
+    return 'Error: ' + error.message;
+  }
+}
+
+async function finishComfyJob(backend) {
+  const { key, addr, owner } = backend.job;
+  if (comfyByPrompt.get(backend.prompt_id) === backend) comfyByPrompt.delete(backend.prompt_id);
+  backend.closeWS();
+  if (comfyBackends.get(key) !== backend) return;
+  comfyBackends.delete(key);
+  await releaseBackendBusy('ComfyUI', addr, owner);
 }
 
 function sendToRendererEx(channel, data) {
@@ -98,9 +94,9 @@ function sendToRenderer(uuid, functionName, ...args) {
     const callbackName = `${uuid}-${functionName}`;
     const success = wsService.sendToClient(uuid, 'Callback', { callbackName, args }); 
     if(!success) {
-      console.warn('Got error from WS. Set uuid to "error" for current generation');
-      if (lastComfyBackend) {
-        lastComfyBackend.uuid = 'error';
+      console.warn(CAT, 'Viewer disconnected during generation.');
+      for (const job of comfyBackends.values()) {
+        if (job.job.owner === uuid) job.uuid = 'error';
       }
     }
   }
@@ -1440,39 +1436,6 @@ function applyADetailerUnet(workflow, adetailers, workflowInfo) {
   return workflow;
 }
 
-// HTTP quick health check: return true if HTTP responds
-function checkHttpAlive(addr, timeout = TIMEOUT) {
-  return new Promise((res) => {
-    try {
-      const apiUrl = /^https?:\/\//i.test(addr) ? `${addr}/` : `http://${addr}/`;
-      const req = net.request({ method: 'GET', url: apiUrl, timeout: Math.min(2000, timeout) });
-      let answered = false;
-
-      function onResponse(response) {
-        answered = true;
-        // treat any HTTP response as alive (200 or non-200); errors will be caught on 'error'
-        res(true);
-        // consume data to let response finish
-        response.on('data', () => {});
-        response.on('end', () => {});
-      }
-
-      req.on('response', (response) => onResponse(response));
-      req.on('error', () => {
-        if (!answered) res(false);
-      });
-      req.on('timeout', () => {
-        try { req.destroy(); } catch(err) { console.error(CAT, 'HTTP timeout destroy error:', err); }
-        if (!answered) res(false);
-      });
-      req.end();
-    } catch (e) {
-      console.error(CAT, 'HTTP health check error:', e.message ?? e);
-      res(false);
-    }
-  });
-}
-
 function mossSkipText(value, fallback) {
   if (value == null) return fallback;
   return String(value);
@@ -1508,10 +1471,11 @@ function applyMossSkipLayer(workflow, modelNodeId, loraNodeId, skipLayer, skipNo
   workflow[loraNodeId].inputs.model = [nodeId, 0];
 }
 
-class ComfyUI {
+export class ComfyUI {
   constructor(clientID) {
     this.clientID = clientID;
-    this.prompt_id = clientID;
+    this.prompt_id = null;
+    this.cancel = new AbortController();
     this.addr = '127.0.0.1:8188';
     this.webSocket = null;
     this.preview = 0;
@@ -1537,7 +1501,9 @@ class ComfyUI {
       });
     }
     return new Promise((resolve, reject) => {
-      this.webSocket = new WebSocket(wsUrl);
+      this.webSocket = new WebSocket(wsUrl, { handshakeTimeout: this.timeout });
+      // Avoid an unhandled socket error between pre-connect and openWS.
+      this.webSocket.on('error', error => console.warn(CAT, 'WebSocket:', error.message));
       const onOpen = () => {
         this.webSocket.off('error', onErr);
         resolve();
@@ -1551,272 +1517,71 @@ class ComfyUI {
     });
   }
 
-  cancelGenerate() {
-    const apiUrl = `http://${this.addr}/interrupt`;
-    let request = net.request({
-      method: 'POST',
-      url: apiUrl,
-      timeout: this.timeout
-    });
-
-    request.on('response', (response) => {
-      response.on('end', () => {
-        if (response.statusCode !== 200) {
-          console.error(`${CAT} HTTP error: ${response.statusCode} - ${response.Data}`);
-          resolve(`Error: HTTP error: ${response.statusCode}`);
-        }                    
-      })
-    })
-
-    request.on('error', (error) => {
-      console.warn(CAT, 'Error on cancel:', error);
-    });
-
-    request.end();
-  }
-
-  async openWS(prompt_id, skipFirst = true, index='29'){
-    const wsUrl = `ws://${this.addr}/ws?clientId=${this.clientID}`;
-    const alreadyOpen = this.webSocket && this.webSocket.readyState === WebSocket.OPEN;
-    const alreadyConnecting = this.webSocket && this.webSocket.readyState === WebSocket.CONNECTING;
-    if (!alreadyOpen && !alreadyConnecting) {
-      this.webSocket = new WebSocket(wsUrl);
-    } else {
-      this.webSocket.removeAllListeners('message');
-      this.webSocket.removeAllListeners('open');
-      this.webSocket.removeAllListeners('error');
-      this.webSocket.removeAllListeners('close');
+  async cancelGenerate() {
+    this.cancelMark = true;
+    // A cancellation during submission is handled as soon as its ID arrives.
+    if (!this.prompt_id) return;
+    const id = this.prompt_id;
+    const base = `http://${this.addr}`;
+    try {
+      await cancelById(base, id, this.timeout);
+      this.cancel.abort(new Error('Cancelled'));
+    } catch (error) {
+      this.cancel.abort(new Error('Check cancellation in ComfyUI. ' + error.message));
+      console.warn(CAT, 'Cancellation failed:', error.message);
     }
+  }
 
-    return new Promise((resolve) => {
-      this.prompt_id = prompt_id;
-      this.preview = 0;
-      this.step = 0;
-      this.firstValidPreview = !skipFirst;
-
-      const jobAddr = this.addr;
-      const lockOwner = this.uuid || 'none';
-
-      let settled = false;
-      let timeoutTimer = null;
-      let sockTimeoutAttached = false;
-
-      function cleanupTimers() {
-        if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
-      }
-
-      function finalize(ret) {
-        if (settled) return;            
-        settled = true;
-        cleanupTimers();
-        void releaseBackendBusy('ComfyUI', jobAddr, lockOwner);
-        resolve(ret);
-      }
-
-      // schedule connection timeout with HTTP check fallback
-      const scheduleConnTimeout = () => {
-        cleanupTimers();
-        timeoutTimer = setTimeout(async () => {
-          if (settled) return;
-          const alive = await checkHttpAlive(this.addr, this.timeout);
-          if (alive) {
-            // reschedule next timeout; do not terminate
-            if (!settled) scheduleConnTimeout();
-          } else {
-            console.error(CAT, `WebSocket connection timed out and HTTP unreachable after ${this.timeout}ms`);
-            try { this.webSocket?.terminate(); } catch(err) { console.error(CAT, 'WebSocket terminate error:', err);}
-            finalize(`Error: WebSocket connection timed out after ${this.timeout}ms and HTTP unreachable`);
-          }
-        }, this.timeout);
-      };
-
-      // start initial timeout watcher
-      scheduleConnTimeout();
-
-      const onWsOpen = () => {
-        if (settled) return;
-        cleanupTimers();
-        try {
-          const sock = this.webSocket._socket;
-          if (sock && typeof sock.setTimeout === 'function' && !sockTimeoutAttached) {
-            sockTimeoutAttached = true;
-            sock.setTimeout(this.timeout);
-            sock.on('timeout', async () => {
-              if (settled) return;
-              console.warn(CAT, `WebSocket underlying socket timeout after ${this.timeout}ms -> performing HTTP check`);
-              const alive = await checkHttpAlive(this.addr, this.timeout);
-              if (alive) {
-                console.log(CAT, 'HTTP is alive; ignore underlying socket timeout and continue monitoring.');
-                // keep socket open and continue monitoring by scheduling next conn timeout
-                scheduleConnTimeout();
-              } else {
-                console.error(CAT, `Underlying socket timeout and HTTP unreachable after ${this.timeout}ms`);
-                try { this.webSocket?.terminate(); } catch(err) { console.error(CAT, 'WebSocket terminate error:', err); }
-                finalize(`Error: WebSocket underlying socket timed out after ${this.timeout}ms and HTTP unreachable`);
-              }
-            });
-          }
-        } catch (e) {
-          console.error(CAT, 'WebSocket open error:', e.message ?? e);
-          finalize(`Error:${e.message ?? e}`);
+  async openWS(prompt_id, skipFirst = true, index = '29') {
+    this.prompt_id = prompt_id;
+    this.preview = 0;
+    this.step = 0;
+    this.firstValidPreview = !skipFirst;
+    await this.connectWS();
+    let emptyReads = 0;
+    return watchComfyResult({
+      socket: this.webSocket, id: prompt_id, timeout: this.timeout, signal: this.cancel.signal,
+      preview: data => sendPreviewFrame(this, data),
+      progress: message => emitComfyProgress(this, message),
+      read: async signal => {
+        const image = await this.getImage(index, prompt_id, signal);
+        if (image) return 'data:image/png;base64,' + processImage(image);
+        if (++emptyReads % 3 === 0 && await jobDisappeared('http://' + this.addr, prompt_id, {
+          signal, timeout: Math.max(this.timeout, 15000),
+        })) {
+          throw new Error('ComfyUI job is no longer in the queue or history');
         }
-      };
-
-      this.webSocket.on('open', onWsOpen);
-      if (alreadyOpen) {
-        onWsOpen();
-      }
-
-      // eslint-disable-next-line sonarjs/cognitive-complexity
-      this.webSocket.on('message', async (data, isBinary) => {
-        if (settled) return;
-        // any incoming message -> reset timeout watcher
-        cleanupTimers();
-        scheduleConnTimeout();
-
-        const buf = toPreviewBuffer(data);
-        const looksBinary = isBinary === true || (buf && buf.length >= 8 && buf[0] === 0);
-        if (looksBinary) {
-          sendPreviewFrame(this, buf || data);
-          return;
-        }
-
-        let message;
-        try {
-          message = JSON.parse((buf || data).toString('utf8'));
-        } catch {
-          sendPreviewFrame(this, buf || data);
-          return;
-        }
-
-        try {
-          if (message.type === 'executing' || message.type === 'status') {
-            const msgData = message.data || {};
-            if (msgData.node === null && msgData.prompt_id === this.prompt_id && this.step !== 0) {
-              try {
-                  const image = await this.getImage(index);
-                  if (image && Buffer.isBuffer(image)) {
-                      const base64Image = processImage(image);
-                      if (base64Image) {
-                        finalize(`data:image/png;base64,${base64Image}`);
-                        return;
-                      } else {
-                        finalize('Error: Failed to convert image to base64');
-                        return;
-                      }
-                  }
-                  if(this.cancelMark)
-                    finalize('Error: Cancelled');
-                  else 
-                    finalize('Error: Image not found or invalid');
-                  return;
-              } catch (err) {
-                  console.error(CAT, 'Error getting image:', err);
-                  finalize(`Error: ${err.message ?? err}`);
-                  return;
-              }
-            } else if(msgData?.status?.exec_info?.queue_remaining === 0 && this.step === 0) {    
-              if(this.cancelMark) {
-                finalize('Error: Cancelled');                  
-              } else {
-                // Check if this is a cached result (has sid) or a new result (no sampling but config changed like VAE)
-                const hasSid = msgData?.sid !== undefined;                
-                
-                if (hasSid) {
-                  // Results were cached from previous identical run - invalid
-                  console.log(CAT, 'No result from backend, running same promot? message =', message);
-                  finalize(`Error: No result from backend, running same promot?`);
-                } else {
-                  // New result without sampling (VAE/config changed) - try to retrieve it
-                  console.log(CAT, 'Attempting to retrieve result (no sampling)...');
-                  try {
-                    const image = await this.getImage(index);
-                    if (image && Buffer.isBuffer(image)) {
-                      const base64Image = processImage(image);
-                      if (base64Image) {
-                        finalize(`data:image/png;base64,${base64Image}`);
-                        return;
-                      } else {
-                        finalize('Error: Failed to convert image to base64');
-                        return;
-                      }
-                    } else {
-                      finalize('Error: Image not found or invalid');
-                      return;
-                    }
-                  } catch (err) {
-                    console.error(CAT, 'Error getting no sampling image:', err);
-                    finalize(`Error: ${err.message ?? err}`);
-                    return;
-                  }
-                }
-              }
-              return;
-            }
-          } else if (message.type === 'progress' || message.type === 'progress_state') {
-            emitComfyProgress(this, message);
-          }
-        } catch (handleErr) {
-          console.error(CAT, 'WebSocket JSON handler error:', handleErr?.message || handleErr);
-        }
-      });
-
-      this.webSocket.on('error', (error) => {
-          if (settled) return;
-          cleanupTimers();
-          console.error(CAT, 'WebSocket error:', error?.message ?? error);
-          finalize(`Error:${error?.message ?? error}`);
-      });
-
-      this.webSocket.on('close', (code, reason) => {
-        cleanupTimers();
-        if (!settled) {
-          // if closed before settle, return an error indicating close
-          finalize(`Error: WebSocket closed (${code}) ${reason?.toString() ?? ''}`);
-        }
-      });
+        return null;
+      },
     });
   }
 
-  closeWS(){
+  closeWS() {
     try {
       this.webSocket?.close();
-    } catch (err) {
-      console.error(CAT, 'WebSocket close error:', err);
+    } catch (error) {
+      console.error(CAT, 'WebSocket close error:', error.message);
     }
     this.webSocket = null;
   }
 
-  async getImage(index='29', prompt_id = null) {
-    try {
-        this.urlPrefix = `history/${prompt_id || this.prompt_id}`;
-        const historyResponse = await this.getUrl();            
-        if (typeof historyResponse === 'string' && historyResponse.startsWith('Error:')) {
-            console.error(CAT, historyResponse);
-            return null;
-        }
-        
-        const jsonData = JSON.parse(historyResponse);
-        if (!jsonData[prompt_id ||this.prompt_id]?.outputs[index]?.images) {
-          if(!this.cancelMark) {
-            console.error(CAT, `No images found in history for prompt_id: ${prompt_id || this.prompt_id}, index: ${index}`);
-          }
-          return null;
-        }
-        
-        const imageInfo = jsonData[prompt_id ||this.prompt_id].outputs[index].images[0];            
-        this.urlPrefix = `view?filename=${imageInfo.filename}&subfolder=${imageInfo.subfolder}&type=${imageInfo.type}`;            
-        const imageData = await this.getUrl();
-        if (typeof imageData === 'string' && imageData.startsWith('Error:')) {
-            console.error(CAT, imageData);
-            return null;
-        }
-        console.log(CAT, `Image retrieved: ${imageInfo.filename}`);
-        return imageData;
-    } catch (error) {
-        console.error(CAT, 'Error in getImage:', error.message);
-        return null;
+  async getImage(index = '29', prompt_id = this.prompt_id, signal) {
+    const response = await this.getUrl('history/' + encodeURIComponent(prompt_id), signal);
+    const history = JSON.parse(response);
+    if (!Object.hasOwn(history, prompt_id)) return null;
+    const job = history[prompt_id];
+    if (job.status?.status_str === 'error') {
+      const interruption = job.status.messages?.some(([event]) => event === 'execution_interrupted');
+      throw new Error(interruption ? 'Cancelled' : 'ComfyUI execution failed. Check the backend log.');
     }
+    const info = job.outputs?.[index]?.images?.[0];
+    if (!info?.filename) throw new Error('Image missing from ComfyUI history at node ' + index);
+    const query = new URLSearchParams({
+      filename: info.filename, subfolder: info.subfolder || '', type: info.type || 'output',
+    });
+    const image = await this.getUrl('view?' + query, signal);
+    if (!image.length) throw new Error('Empty image from ComfyUI');
+    return image;
   }
 
   // Invalid addr blocklist
@@ -1832,85 +1597,24 @@ class ComfyUI {
     'ws',
   ];
 
-  async getUrl() {
-    // check addr blocklist
-    const now = Date.now();
-    if (ComfyUI.addrBlockList[this.addr] && ComfyUI.addrBlockList[this.addr] > now) {
-      return `Error: This address is temporarily blocked due to previous failures.`;
+  async getUrl(urlPrefix = this.urlPrefix, signal) {
+    if (ComfyUI.addrBlockList[this.addr] > Date.now()) {
+      throw new Error('This address is temporarily blocked due to previous failures.');
     }
-
-    // verify urlPrefix whitelist
-    const isAllowedPrefix = ComfyUI.allowedPrefixes.some(prefix => this.urlPrefix.startsWith(prefix));
-    if (!isAllowedPrefix) {
-      return `Error: urlPrefix not allowed.`;
+    if (!ComfyUI.allowedPrefixes.some(prefix => urlPrefix.startsWith(prefix))) {
+      throw new Error('urlPrefix not allowed.');
     }
-
-    let apiUrl = '';
-    if (/^https?:\/\//i.test(this.addr)) {
-      apiUrl = `${this.addr}/${this.urlPrefix}`;
-    } else {
-      apiUrl = `http://${this.addr}/${this.urlPrefix}`;
+    const base = /^https?:\/\//i.test(this.addr) ? this.addr : 'http://' + this.addr;
+    try {
+      const { status, data } = await requestBytes(base + '/' + urlPrefix, {
+        timeout: Math.max(this.timeout, 15000), signal,
+      });
+      if (status !== 200) throw new Error('HTTP error ' + status);
+      return urlPrefix.startsWith('history/') ? data.toString('utf8') : data;
+    } catch (error) {
+      if (!signal?.aborted) ComfyUI.addrBlockList[this.addr] = Date.now() + ComfyUI.blockDuration;
+      throw error;
     }
-
-    return new Promise((resolve, reject) => {
-      let request = net.request({
-        url: apiUrl,
-        timeout: this.timeout
-      });
-
-      const chunks = [];
-
-      request.on('response', (response) => {
-        response.on('data', (chunk) => {
-          chunks.push(Buffer.from(chunk));
-        });
-
-        response.on('end', () => {
-          if (response.statusCode !== 200) {
-            console.error(`${CAT} HTTP error: ${response.statusCode}`);
-            // blocklist for failed access
-            ComfyUI.addrBlockList[this.addr] = Date.now() + ComfyUI.blockDuration;
-            resolve(`Error: HTTP error ${response.statusCode}`);
-            return;
-          }
-
-          const buffer = Buffer.concat(chunks);
-
-          if (this.urlPrefix.startsWith('history')) {
-            try {
-              resolve(buffer.toString('utf8'));
-            } catch (e) {
-              console.error(`${CAT} Failed to parse JSON:`, e);
-              resolve(`Error: Failed to parse response`);
-            }
-          } else {
-            resolve(buffer);
-          }
-        });
-      });
-
-      request.on('error', (error) => {
-        let ret = '';
-        ComfyUI.addrBlockList[this.addr] = Date.now() + ComfyUI.blockDuration;
-        if (error.code === 'ECONNABORTED') {
-          console.error(`${CAT} Request timed out after ${this.timeout}ms`);
-          ret = `Error: Request timed out after ${this.timeout}ms`;
-        } else {
-          console.error(CAT, 'Request failed:', error.message);
-          ret = `Error: Request failed:, ${error.message}`;
-        }
-        resolve(ret);
-      });
-
-      request.on('timeout', () => {
-        request.destroy();
-        ComfyUI.addrBlockList[this.addr] = Date.now() + ComfyUI.blockDuration;
-        console.error(`${CAT} Request timed out after ${this.timeout}ms`);
-        resolve(`Error: Request timed out after ${this.timeout}ms`);
-      });
-
-      request.end();
-    });
   }
 
   // eslint-disable-next-line sonarjs/cognitive-complexity
@@ -3552,68 +3256,21 @@ class ComfyUI {
     return workflow;
   }
 
-  async run(workflow, pythonRun=false) {
+  async run(workflow, pythonRun = false) {
     this.pythonRun = pythonRun;
     try {
       await this.connectWS();
     } catch (error) {
-      console.warn(CAT, 'WebSocket preconnect failed, submitting prompt anyway:', error?.message || error);
+      console.warn(CAT, 'WebSocket preconnect failed, submitting prompt anyway:', error.message);
     }
-    return new Promise((resolve, reject) => {
-      const requestBody = {
-        prompt: workflow,
-        client_id: this.clientID
-      };
-      const body = JSON.stringify(requestBody);
-      const apiUrl = `http://${this.addr}/prompt`;
-
-      let request = net.request({
-        method: 'POST',
-        url: apiUrl,
-        headers: {
-            'Content-Type': 'application/json'
-        },
-        timeout: this.timeout,
-      });
-
-      request.on('response', (response) => {
-        let responseData = ''            
-        response.on('data', (chunk) => {
-          responseData += chunk
-        })
-        response.on('end', () => {
-          if (response.statusCode !== 200) {
-            console.error(`${CAT} HTTP error: ${response.statusCode} - ${responseData}`);
-            resolve(`Error HTTP ${response.statusCode} - ${responseData}`);
-          }
-          resolve(responseData);
-        })
-      });
-      
-      request.on('error', (error) => {
-        let ret = '';
-        if (error.code === 'ECONNABORTED') {
-          console.error(`${CAT} Request timed out after ${timeout}ms`);
-          ret = `Error: Request timed out after ${timeout}ms`;
-        } else {
-          console.error(CAT, 'Request failed:', error.message);
-          ret = `Error: Request failed:, ${error.message}`;
-        }
-        void releaseBackendBusy('ComfyUI', this.addr, this.uuid || 'none');
-        resolve(ret);
-      });
-
-      request.on('timeout', () => {
-        req.destroy();
-        console.error(`${CAT} Request timed out after ${timeout}ms`);
-        void releaseBackendBusy('ComfyUI', this.addr, this.uuid || 'none');
-        resolve(`Error: Request timed out after ${timeout}ms`);
-      });
-
-      request.write(body);
-      request.end();   
-    });
-  }   
+    if (this.cancelMark) return 'Error: Cancelled';
+    const { status, data } = await postJson('http://' + this.addr + '/prompt', {
+      prompt: workflow, client_id: this.clientID,
+    }, { timeout: Math.max(this.timeout, 15000) });
+    const response = data.toString('utf8');
+    if (status !== 200) return `Error HTTP ${status} - ${response}`;
+    return response;
+  }
 }
 
 async function setupGenerateBackendComfyUI() {
@@ -3634,16 +3291,11 @@ async function setupGenerateBackendComfyUI() {
   });
 
   ipcMain.handle('generate-backend-comfyui-open-ws', async (event, prompt_id, skipFirst, isIndex) => {
-      const backend = resolveComfyBackend(prompt_id) || lastComfyBackend;
-      if (!backend) {
-        console.warn(CAT, 'No ComfyUI session for prompt', prompt_id);
-        return 'Error: ComfyUI is busy, cannot run new generation, please try again later.';
-      }
-      return await backend.openWS(prompt_id, skipFirst, isIndex);
+      return openWsComfyUI(prompt_id, skipFirst, isIndex);
   });
 
   ipcMain.handle('generate-backend-comfyui-close-ws', (event, prompt_id) => {
-      closeWsComfyUI(prompt_id);
+      return closeWsComfyUI(prompt_id);
   });
 
   ipcMain.handle('generate-backend-comfyui-cancel', async (event) => {
@@ -3651,300 +3303,108 @@ async function setupGenerateBackendComfyUI() {
   });
 }
 
-function isComfyRunError(result) {
-  return typeof result === 'string' && (result.startsWith('Error') || result.startsWith('Error HTTP'));
+async function runComfyUI(data) {
+  return submitComfyJob(data, backend => {
+    const slow = data.unet?.enable || data.hiresFromImage || isImageSRActive(data.hifix);
+    backend.timeout = slow ? 15000 : TIMEOUT;
+    if (data.adFromImage) return backend.createWorkflowAdetailerFromImage(data);
+    if (data.hiresFromImage) return backend.createWorkflowHiresFromImage(data);
+    return data.unet?.enable ? backend.createWorkflowUNet(data) : backend.createWorkflow(data);
+  });
 }
 
-async function finishComfySubmit(backend, generateData, result) {
-  if (isComfyRunError(result)) {
-    await releaseBackendBusy('ComfyUI', generateData.addr, generateData.uuid || 'none');
-    return result;
+async function runComfyUI_Regional(data) {
+  return submitComfyJob(data, backend => {
+    backend.timeout = data.unet?.enable || isImageSRActive(data.hifix) ? 15000 : TIMEOUT;
+    return data.unet?.enable ? backend.createWorkflowRegionalUnet(data) : backend.createWorkflowRegional(data);
+  }, COMFY_API_BUSY);
+}
+
+async function runComfyUI_MiraITU(data) {
+  return submitComfyJob(data, backend => {
+    if (data.taggerOptions.method === 'Checkpoint') return backend.createWorkflowMiraITU_Normal(data);
+    backend.timeout = 15000;
+    return backend.createWorkflowMiraITU_Unet(data);
+  }, COMFY_API_BUSY);
+}
+
+async function runComfyUI_ControlNet(data) {
+  const result = await submitComfyJob(data, backend => backend.createWorkflowControlnet(data));
+  if (result.startsWith('Error')) return result;
+  return openWsComfyUI(JSON.parse(result).prompt_id, false, '3', data.uuid || 'none');
+}
+
+async function python_runComfyUI(data, isRegional = false, skeletonKey = false) {
+  const uuid = data.uuid || 'none';
+  if (skeletonKey) {
+    await forceReleaseBackendBusy('ComfyUI', data.addr);
+    sendToRenderer(uuid, 'updateProgress', 'warn', CAT, 'The backend lock was manually released');
   }
+  const result = await submitComfyJob(data, backend => {
+    const info = `Running ComfyUI ${isRegional ? 'Regional ' : ''}from Python with uuid: ${uuid}`;
+    sendToRenderer(uuid, 'updateProgress', 'log', CAT, info);
+    data.vae ??= { vae_override: false, vae: 'None' };
+    return isRegional ? backend.createWorkflowRegional(data) : backend.createWorkflow(data);
+  }, COMFY_BUSY, true);
+  if (result.startsWith('Error')) return result;
+  const image = await openWsComfyUI(JSON.parse(result).prompt_id, true, '29', uuid);
+  if (image.startsWith('Error')) return image;
+  sendToRenderer(uuid, 'updateProgress', image);
+  return 'Success';
+}
+
+async function openWsComfyUI(prompt_id, skipFirst = true, index = '29', owner = 'none') {
+  const backend = comfyByPrompt.get(prompt_id);
+  if (!backend || backend.job.owner !== owner) return 'Error: Unknown ComfyUI session';
+  if (backend.watching) return COMFY_BUSY;
+  backend.watching = true;
   try {
-    const parsed = JSON.parse(result);
-    if (parsed?.prompt_id) {
-      rememberComfyPrompt(backend, result);
-      return result;
-    }
-  } catch {
-    // fall through and release
+    return await backend.openWS(prompt_id, skipFirst, index);
+  } catch (error) {
+    return 'Error: ' + error.message;
+  } finally {
+    await finishComfyJob(backend);
   }
-  await releaseBackendBusy('ComfyUI', generateData.addr, generateData.uuid || 'none');
-  return result;
 }
 
-async function runComfyUI(generateData) {
-  const started = await beginComfyJob(generateData);
-  if (!started.ok) {
-    return started.error;
-  }
-  const backend = started.backend;
-
-  let workflow;
-  if (generateData.adFromImage) {
-    workflow = backend.createWorkflowAdetailerFromImage(generateData);
-    backend.timeout = generateData.unet?.enable ? 15000 : TIMEOUT;
-  } else if (generateData.hiresFromImage) {
-    workflow = backend.createWorkflowHiresFromImage(generateData);
-    backend.timeout = 15000;
-  } else if (generateData.unet?.enable){
-    workflow = backend.createWorkflowUNet(generateData);
-    backend.timeout = 15000;
-  } else {
-    workflow = backend.createWorkflow(generateData);
-    backend.timeout = TIMEOUT;
-  }
-  if (isImageSRActive(generateData.hifix)) {
-    backend.timeout = 15000;
-  }
-  workflow = applyOverrideVae(workflow, generateData?.forge_dtype);
-  
-  if(backend.uuid !== 'none')
-    console.log(CAT, 'Running ComfyUI with uuid:', backend.uuid);
-
-  const result = await backend.run(workflow);
-  return finishComfySubmit(backend, generateData, result);
+function closeWsComfyUI(prompt_id, owner = 'none') {
+  const backend = comfyByPrompt.get(prompt_id);
+  if (backend?.job.owner === owner) return finishComfyJob(backend);
 }
 
-async function runComfyUI_Regional(generateData) {
-  const started = await beginComfyJob(generateData);
-  if (!started.ok) {
-    console.warn(CAT, COMFY_API_BUSY);
-    return COMFY_API_BUSY;
+async function cancelJob(backend) {
+  if (!backend.prompt_id) {
+    backend.cancelMark = true;
+    return;
   }
-  const backend = started.backend;
-
-  let workflow;
-  if (generateData.unet?.enable) {
-    workflow = backend.createWorkflowRegionalUnet(generateData);
-    backend.timeout = 15000;
-  } else {
-    workflow = backend.createWorkflowRegional(generateData);
-    backend.timeout = TIMEOUT;
-  }
-  if (isImageSRActive(generateData.hifix)) {
-    backend.timeout = 15000;
-  }
-  workflow = applyOverrideVae(workflow, generateData?.forge_dtype);
-  
-  if(backend.uuid !== 'none')
-    console.log(CAT, 'Running ComfyUI Regional with uuid:', backend.uuid);
-  const result = await backend.run(workflow);
-  return finishComfySubmit(backend, generateData, result);
-}
-
-async function runComfyUI_MiraITU(generateData){
-  const started = await beginComfyJob(generateData);
-  if (!started.ok) {
-    console.warn(CAT, COMFY_API_BUSY);
-    return COMFY_API_BUSY;
-  }
-  const backend = started.backend;
-
-  let workflow;
-  if (generateData.taggerOptions.method === 'Checkpoint') {
-    console.log(CAT, 'Using MiraITU with Checkpoint method');
-    workflow = backend.createWorkflowMiraITU_Normal(generateData);
-    backend.timeout = TIMEOUT;
-  } else {
-    console.log(CAT, 'Using MiraITU with UNet method');
-    workflow = backend.createWorkflowMiraITU_Unet(generateData);    
-    backend.timeout = 15000;
-  }
-  workflow = applyOverrideVae(workflow, generateData?.forge_dtype);
-
-  if(backend.uuid !== 'none')
-    console.log(CAT, 'Running ComfyUI MiraITU with uuid:', backend.uuid);
-  const result = await backend.run(workflow);
-  return finishComfySubmit(backend, generateData, result);
-}
-
-async function runComfyUI_ControlNet(generateData){
-  const started = await beginComfyJob(generateData);
-  if (!started.ok) {
-    return started.error;
-  }
-  const backend = started.backend;
-
-  let workflow = backend.createWorkflowControlnet(generateData);
-  workflow = applyOverrideVae(workflow, generateData?.forge_dtype);
-  backend.timeout = TIMEOUT;
-  console.log(CAT, 'Running ComfyUI ControlNet with uuid:', backend.uuid);
-  const result = await backend.run(workflow);
-
-  if(isComfyRunError(result)){
-    console.log("Error with ControlNet:", result);
-    await releaseBackendBusy('ComfyUI', generateData.addr, generateData.uuid || 'none');
-    return result;
-  }
-
-  const parsedResult = JSON.parse(result);
-  if (parsedResult.prompt_id) {
-    rememberComfyPrompt(backend, result);
-    let newImage;
-    try {
-      newImage = await openWsComfyUI(parsedResult.prompt_id, false, '3');
-    } catch (error){
-      console.log("Error with ControlNet:", error);
-    } finally {
-      closeWsComfyUI(parsedResult.prompt_id);
-    }
-    return newImage;
-  }
-
-  await releaseBackendBusy('ComfyUI', generateData.addr, generateData.uuid || 'none');
-  return result;
-}
-
-async function python_runComfyUI(generateData, isRegional=false, skeletonKey=false) {
-  const uuid = generateData.uuid || 'none';
-  if(skeletonKey) {
-    console.warn(CAT, 'The Skeleton Key triggerd, Mutex Lock set to false');
-    await forceReleaseBackendBusy('ComfyUI', generateData.addr);
-    sendToRenderer(uuid, `updateProgress`, 'warn', CAT,  'The Skeleton Key triggerd, Mutex Lock set to false');
-  }
-
-  const started = await beginComfyJob(generateData);
-  if (!started.ok) {
-    return started.error;
-  }
-  const backend = started.backend;
-
-  const infoMsg = `Running ComfyUI ${isRegional ? 'Regional ' : ''}from Python with uuid: ${backend.uuid}`;
-  sendToRenderer(backend.uuid, `updateProgress`, 'log', CAT, infoMsg);
-  console.log(CAT, infoMsg);
-
-  if (!generateData.vae) {
-    generateData.vae = { vae_override: false, vae: 'None' };
-  }
-
-  let workflow = isRegional ? backend.createWorkflowRegional(generateData) : backend.createWorkflow(generateData);
-  workflow = applyOverrideVae(workflow, generateData?.forge_dtype);
-  backend.timeout = TIMEOUT;
-  const result = await backend.run(workflow, true);
-
-  if(isComfyRunError(result)){
-    console.log("Error:", result);
-    await releaseBackendBusy('ComfyUI', generateData.addr, uuid);
-    return result;
-  }
-
-  const parsedResult = JSON.parse(result);
-  if (parsedResult.prompt_id) {
-    rememberComfyPrompt(backend, result);
-    let newImage;
-    try {
-      newImage = await openWsComfyUI(parsedResult.prompt_id, true, '29');
-    } catch (error){
-      console.log("Error:", error);
-    } finally {
-      closeWsComfyUI(parsedResult.prompt_id);
-    }
-
-    if (newImage.startsWith('Error')) {
-      console.log(CAT, 'Failed to retrieve image from ComfyUI Python run:', newImage);
-      return newImage;
-    }
-
-    console.log(CAT, 'Image retrieved from ComfyUI Python run.');
-    sendToRenderer(backend.uuid, `updateProgress`, newImage);
-    return "Success";
-  }
-
-  await releaseBackendBusy('ComfyUI', generateData.addr, uuid);
-  return result;
-}
-
-async function openWsComfyUI(prompt_id, skipFirst=true, index='29') {
-  const backend = resolveComfyBackend(prompt_id);
-  if (!backend) {
-    console.warn(CAT, 'No ComfyUI session for prompt', prompt_id);
-    return 'Error: ComfyUI is busy, cannot run new generation, please try again later.';
-  }
-  if (prompt_id) {
-    comfyByPrompt.set(prompt_id, backend);
-  }
-  return await backend.openWS(prompt_id, skipFirst, index);
-}
-
-function closeWsComfyUI(prompt_id) {
-  const backend = resolveComfyBackend(prompt_id);
-  backend?.closeWS();
+  backend.cancelling ??= backend.cancelGenerate().finally(() => finishComfyJob(backend));
+  await backend.cancelling;
 }
 
 async function cancelComfyUI(owner = 'none') {
-  console.log(CAT, 'Processing interrupted for', owner);
-  const backends = [...comfyBackends.values()].filter((backend) => backend.uuid === owner);
-
-  for (const backend of backends) {
-    backend.cancelMark = true;
-  }
-
-  await Promise.all(backends.map((backend) => backend.cancelGenerate()));
+  const owned = [...comfyBackends.values()].filter(backend => backend.job.owner === owner);
+  await Promise.all(owned.map(cancelJob));
 }
 
 async function cancelAllComfyUI() {
-  console.log(CAT, 'Cancelling all ComfyUI jobs');
-  const backends = [...comfyBackends.values()];
-
-  for (const backend of backends) {
-    backend.cancelMark = true;
-  }
-
-  await Promise.all(backends.map(async (backend) => {
-    try {
-      await backend.cancelGenerate();
-    } catch (error) {
-      console.warn(CAT, 'Failed to cancel ComfyUI job:', error);
-    }
-  }));
+  await Promise.all([...comfyBackends.values()].map(cancelJob));
 }
 
 /**
  * Probe ComfyUI /object_info/{node_class}. Unknown nodes return HTTP 200 + {}.
  * @returns {Promise<'present'|'missing'|'unreachable'>}
  */
-function probeComfyObjectInfoNode(addr, nodeClass) {
-  return new Promise((resolve) => {
-    try {
-      const host = String(addr || '').replace(/^https?:\/\//i, '');
-      const apiUrl = `http://${host}/object_info/${encodeURIComponent(nodeClass)}`;
-      const req = net.request({ method: 'GET', url: apiUrl, timeout: TIMEOUT });
-      let body = '';
-      let settled = false;
-      const finish = (status) => {
-        if (settled) return;
-        settled = true;
-        resolve(status);
-      };
-
-      req.on('response', (response) => {
-        response.on('data', (chunk) => {
-          body += chunk;
-        });
-        response.on('end', () => {
-          if (response.statusCode !== 200) {
-            finish('unreachable');
-            return;
-          }
-          try {
-            const info = JSON.parse(body);
-            finish(info && typeof info === 'object' && nodeClass in info ? 'present' : 'missing');
-          } catch {
-            finish('unreachable');
-          }
-        });
-      });
-      req.on('error', () => finish('unreachable'));
-      req.on('timeout', () => {
-        try { req.destroy(); } catch { /* ignore */ }
-        finish('unreachable');
-      });
-      req.end();
-    } catch {
-      resolve('unreachable');
-    }
-  });
+async function probeComfyObjectInfoNode(addr, nodeClass) {
+  try {
+    const host = String(addr || '').replace(/^https?:\/\//i, '');
+    const url = `http://${host}/object_info/${encodeURIComponent(nodeClass)}`;
+    const { status, data } = await requestBytes(url, { timeout: TIMEOUT });
+    if (status !== 200) return 'unreachable';
+    const info = JSON.parse(data);
+    return info && typeof info === 'object' && Object.hasOwn(info, nodeClass) ? 'present' : 'missing';
+  } catch {
+    return 'unreachable';
+  }
 }
 
 /**
