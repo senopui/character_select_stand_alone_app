@@ -451,7 +451,7 @@ export function updateSettings() {
 
     globalThis.prompt.common.setValue(SETTINGS.custom_prompt);
     globalThis.prompt.positive.setValue(SETTINGS.api_prompt);
-    globalThis.prompt.positive_right.setValue(SETTINGS.regional_api_prompt_right);
+    globalThis.prompt.positive_right.setValue(SETTINGS.api_prompt_right);
     globalThis.prompt.negative.setValue(SETTINGS.api_neg_prompt);
     globalThis.prompt.exclude.setValue(SETTINGS.prompt_ban);
     globalThis.prompt.autoResize.setValue(SETTINGS.ptompt_textbox_autoresize);
