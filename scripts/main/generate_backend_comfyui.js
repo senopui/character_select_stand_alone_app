@@ -1013,14 +1013,8 @@ function applyControlnet(workflow, controlnet, workflowInfo){
                 `${ref_neg}`,
                 0
               ],
-              "control_net": [
-                `${index-4+1}`,
-                0
-              ],
-              "image": [
-                `${index-4}`,
-                0
-              ],
+              "control_net": [...workflow[now_pos].inputs.control_net],
+              "image": [...workflow[now_pos].inputs.image],
               "vae": [
                 "43",
                 2
