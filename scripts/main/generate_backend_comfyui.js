@@ -1650,11 +1650,9 @@ export class ComfyUI {
     if (refinerActive) {
       // Set refiner model name
       workflow["43"].inputs.ckpt_name = refiner.model;
+      workflow["44"].inputs.zsnr = refiner.vpred === 2;
       if((refiner.vpred === 0 && (refiner.model.includes('vPred') || refiner.model.includes('VPR'))) || refiner.vpred === 1 || refiner.vpred === 2) {
         workflow["44"].inputs.sampling = "v_prediction";
-        if(refiner.vpred === 2) {
-          workflow["44"].inputs.zsnr = true;
-        }
       } else {
         workflow["44"].inputs.sampling = "eps";
       }
@@ -1983,11 +1981,9 @@ export class ComfyUI {
     if (refinerActive) {
         // Set refiner model name
         workflow["43"].inputs.ckpt_name = refiner.model;
+        workflow["44"].inputs.zsnr = refiner.vpred === 2;
         if((refiner.vpred === 0 && (refiner.model.includes('vPred') || refiner.model.includes('VPR'))) || refiner.vpred === 1 || refiner.vpred === 2) {
           workflow["44"].inputs.sampling = "v_prediction";
-          if(refiner.vpred === 2) {
-            workflow["44"].inputs.zsnr = true;
-          }
         } else {
           workflow["44"].inputs.sampling = "eps";
         }
