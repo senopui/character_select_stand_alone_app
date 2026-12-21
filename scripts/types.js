@@ -2,7 +2,7 @@ export const CLIP_TYPE = [
     "stable_diffusion", "stable_cascade", "sd3", "stable_audio", "mochi", "ltxv", 
     "pixart", "cosmos", "lumina2", "wan", "hidream", "chroma", "ace", "omnigen2", "qwen_image", 
     "hunyuan_image", "flux2", "ovis", "longcat_image", "cogvideox", "lens" , "pixeldit", 
-    "ideogram4", "boogu", "krea2", "jiyimage", "mage", "nubunax", "yue2", "flux3", "moss_image"];
+    "ideogram4", "boogu", "krea2", "joyimage", "mage", "minimax", "yue2", "flux3", "moss_image", "fibo2", "pan2"];
 
 export const CLIP_DEVICE = ['default', 'cpu'];
 
@@ -23,7 +23,7 @@ export const SAMPLER_COMFYUI = ["euler", "euler_cfg_pp", "euler_ancestral", "eul
                   "lms", "dpm_fast", "dpm_adaptive", "dpmpp_2s_ancestral", "dpmpp_2s_ancestral_cfg_pp", "dpmpp_sde", "dpmpp_sde_gpu",
                   "dpmpp_2m", "dpmpp_2m_cfg_pp", "dpmpp_2m_sde", "dpmpp_2m_sde_gpu", "dpmpp_2m_sde_heun", "dpmpp_2m_sde_heun_gpu", "dpmpp_3m_sde", "dpmpp_3m_sde_gpu", "ddpm", "lcm",
                   "ipndm", "ipndm_v", "deis", "cfgpp_ud10_ab", "res_multistep", "res_multistep_cfg_pp", "res_multistep_ancestral", "res_multistep_ancestral_cfg_pp",
-                  "gradient_estimation", "gradient_estimation_cfg_pp", "er_sde", "seeds_2", "seeds_3", "sa_solver", "sa_solver_pece"];
+                  "gradient_estimation", "gradient_estimation_cfg_pp", "er_sde", "seeds_2", "seeds_3", "sa_solver", "sa_solver_pece", "ab3", "ddim", "uni_pc", "uni_pc_bh2"];
 
 export const SCHEDULER_COMFYUI = ["normal", "karras", "exponential", "sgm_uniform", "simple", "ddim_uniform", "beta", "linear_quadratic", "kl_optimal"] ;
 
