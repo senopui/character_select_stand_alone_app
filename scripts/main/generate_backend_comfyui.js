@@ -820,7 +820,7 @@ function sendPreviewFrame(backend, data) {
 
 // eslint-disable-next-line sonarjs/cognitive-complexity
 function applyControlnet(workflow, controlnet, workflowInfo){
-  let {startIndex, now_pos, now_neg, refiner, ref_pos, ref_neg, hiresfix} = workflowInfo;
+  let {startIndex, now_pos, now_neg, refiner, ref_pos, ref_neg, hiresFix} = workflowInfo;
   let index = startIndex;
 
   if (Array.isArray(controlnet)) {
@@ -1030,10 +1030,10 @@ function applyControlnet(workflow, controlnet, workflowInfo){
           index = index + 1;
         }
         
-        if(hiresfix && refiner) {
+        if(hiresFix && refiner) {
           workflow["20"]["inputs"]["positive"] = [`${ref_pos}`, 0];
           workflow["20"]["inputs"]["negative"] = [`${ref_neg}`, 1];
-        } else if(hiresfix) {
+        } else if(hiresFix) {
           workflow["20"]["inputs"]["positive"] = [`${now_pos}`, 0];
           workflow["20"]["inputs"]["negative"] = [`${now_neg}`, 1];
         }
@@ -1142,10 +1142,10 @@ function applyControlnet(workflow, controlnet, workflowInfo){
           index = index + 1;
         }
 
-        if(hiresfix && refiner) {
+        if(hiresFix && refiner) {
           workflow["20"]["inputs"]["positive"] = [`${ref_pos}`, 0];
           workflow["20"]["inputs"]["negative"] = [`${ref_neg}`, 1];
-        } else if(hiresfix) {
+        } else if(hiresFix) {
           workflow["20"]["inputs"]["positive"] = [`${now_pos}`, 0];
           workflow["20"]["inputs"]["negative"] = [`${now_neg}`, 1];
         }
