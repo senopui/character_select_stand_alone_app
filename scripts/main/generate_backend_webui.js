@@ -69,7 +69,11 @@ function findControlNetModelByName(name) {
   return matchedModel || 'none';
 }
 
-function applyControlnet(payload, controlnet){    
+function applyControlnet(payload, controlnet, processors = []) {
+    // Forge Neo looks up a case-sensitive "None". Use this job's
+    // advertised spelling, retaining the legacy lower-case fallback.
+    const skip = Array.isArray(processors) && processors.includes('None') &&
+        !processors.includes('none') ? 'None' : 'none';
     if(controlnet.length === 0) {
         return payload;
     }
@@ -87,10 +91,10 @@ function applyControlnet(payload, controlnet){
         
         controlNetArg["enabled"] = true;
         if(slot.image) {
-            controlNetArg["module"] = slot.preModel;
+            controlNetArg["module"] = ['none', 'None'].includes(slot.preModel) ? skip : slot.preModel;
             controlNetArg["image"] = slot.image;
         } else if(slot.imageAfter) {
-            controlNetArg["module"] = 'none';   // skip pre
+            controlNetArg["module"] = skip;
             controlNetArg["image"] = slot.imageAfter;
         } else {  // should not here
             continue;            
@@ -626,7 +630,7 @@ class WebUI {
         return { ...built.options, ...built.forgeSkipLayer, ...fp16.payload };
     }
 
-    async run (generateData) {
+    async run (generateData, processors) {
         return new Promise((resolve, reject) => {
             const {addr, auth, uuid, model, vpred, positive, negative, width, height, 
                 cfg, step, seed, sampler, scheduler, refresh, hifix, refiner, controlnet, adetailer, img_prefix} = generateData;
@@ -694,7 +698,7 @@ class WebUI {
             }
             // ControlNet
             if(controlnet) {
-                payload = applyControlnet(payload, controlnet);
+                payload = applyControlnet(payload, controlnet, processors);
             }
 
             // aDetailer
@@ -961,7 +965,7 @@ class WebUI {
         return this.run(generateData);
     }
 
-    async runRegional(generateData) {
+    async runRegional(generateData, processors) {
         return new Promise((resolve, reject) => {
             const {addr, auth, uuid, model, vpred, positive_left, positive_right, negative, 
                     width, height, cfg, step, seed, sampler, scheduler, refresh, 
@@ -1075,7 +1079,7 @@ class WebUI {
             }
             // ControlNet
             if(controlnet) {
-                payload = applyControlnet(payload, controlnet);
+                payload = applyControlnet(payload, controlnet, processors);
             }
 
             // aDetailer
@@ -1620,9 +1624,10 @@ async function refreshModelLists(generateData) {
         backend.isForge = await backend.detectBackendType(generateData.addr, generateData.auth);
 
     await updateControlNetHashList(generateData);
-    await updateControlProcessorList(generateData);
+    const processors = await updateControlProcessorList(generateData);
     await updateAdModelList(generateData);
     await updateUpscalerModelList(generateData);
+    return processors;
 }
 
 function webUIImageSRJobNeedsGate(generateData) {
@@ -1729,7 +1734,7 @@ async function runWebUI(generateData){
     const uuid = started.uuid;
     const addr = started.addr;
 
-    await refreshModelLists(generateData);
+    const processors = await refreshModelLists(generateData);
 
     const imagesrError = await validateWebUIImageSRJob(generateData, backend);
     if (imagesrError) {
@@ -1761,7 +1766,7 @@ async function runWebUI(generateData){
                 console.log(CAT, 'Running WebUI with uuid:', generateData.uuid);
             const imageData = useGalleryImage
                 ? await backend.runGalleryHiresFromImage(generateData)
-                : await backend.run(generateData);
+                : await backend.run(generateData, processors);
             await releaseBackendBusy('WebUI', addr, uuid);
 
             if(backend.cancelMark) {
@@ -1800,7 +1805,7 @@ async function runWebUI_Regional(generateData){
     const uuid = started.uuid;
     const addr = started.addr;
 
-    await refreshModelLists(generateData);
+    const processors = await refreshModelLists(generateData);
 
     const imagesrError = await validateWebUIImageSRJob(generateData, backend);
     if (imagesrError) {
@@ -1818,7 +1823,7 @@ async function runWebUI_Regional(generateData){
             if (backend.isForge) await backend.releaseForgeResidentWeights(generateData);
             if(backend.uuid !== 'none')
                 console.log(CAT, 'Running Regional WebUI with uuid:', generateData.uuid);
-            const imageData = await backend.runRegional(generateData);
+            const imageData = await backend.runRegional(generateData, processors);
             await releaseBackendBusy('WebUI', addr, uuid);
 
             if(backend.cancelMark) {
