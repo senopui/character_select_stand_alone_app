@@ -459,7 +459,7 @@ class SAAClient:
         
         # Determine HTTP protocol
         self.http_protocol = "https" if ws_address.startswith(WSS) else "http"
-        self.http_base = ws_address.replace("ws://", "http://").replace(WSS, "https://")
+        self.http_base = ws_address.replace("ws://", "http://").replace(WSS, "https://").rstrip("/")
         
         self.ws: Optional[websockets.WebSocketClientProtocol] = None
         self.client_uuid: Optional[str] = None
@@ -492,13 +492,15 @@ class SAAClient:
             async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_context)) as session:
                 async with session.post(
                     login_url,
-                    json={"username": self.username, "password": self.password},
+                    json={"username": self.username, "password": self.password} if self.ws_address.startswith(WSS) else {},
+                    timeout=aiohttp.ClientTimeout(total=self.timeout),
+                    allow_redirects=False,
                     headers={"Content-Type": "application/json"}
                 ) as response:
                     data = await response.json()
                     
                     if response.status == 200:
-                        self.logger.debug(f"Login successful, UUID: {data['token']}")
+                        self.logger.debug("Login successful")
                         return data['token']
                     else:
                         self.logger.error(f"Login failed: {data.get('error', 'Unknown error')}")
@@ -516,16 +518,11 @@ class SAAClient:
             True on success, False on failure
         """
         try:
-            # If using wss, login first to get UUID
-            if self.ws_address.startswith(WSS):
-                self.logger.debug("Using WSS connection, performing login...")
-                self.client_uuid = await self.login()
-                if not self.client_uuid:
-                    return False
-            else:
-                # For ws, generate a random UUID
-                self.client_uuid = f"python-client-{random.randint(1000, 9999)}"
-            
+            # Current SAAC registers a host-issued token on HTTP and HTTPS.
+            self.client_uuid = await self.login()
+            if not self.client_uuid:
+                return False
+
             self.logger.info(f"Connecting to {self.ws_address}...")
             
             # Create SSL context for wss
@@ -551,9 +548,7 @@ class SAAClient:
                 "method": "registerUUID",
                 "uuid": self.client_uuid
             })
-            if register_response and "value" in register_response:
-                self.logger.debug(f"Register successfully! {register_response["value"]}")
-            else:
+            if not register_response or register_response.get("value") != self.client_uuid:
                 self.logger.error("Failed to Register to SAA server")
                 return False
             
@@ -617,10 +612,10 @@ class SAAClient:
             return
         
         elif message_type == "registerUUIDResponse":
-            self.logger.debug(f"Received registerUUID response: {data}")
+            self.logger.debug("Received registration response")
         
         elif message_type == "APIResponse":
-            self.logger.debug(f"Received API response: {data}")
+            self.logger.debug("Received API response for %s", data.get("method"))
         
         elif message_type == "APIError":
             self.logger.error(f"API Error: {data.get('error')}")
@@ -660,7 +655,6 @@ class SAAClient:
         self.message_id += 1
         msg_id = self.message_id
         message_with_id = {**message, "id": msg_id, "uuid": self.client_uuid}
-        self.logger.debug(f"Preparing to send message: {message_with_id}")
         
         # Create future for response
         future = asyncio.Future()
@@ -692,14 +686,14 @@ class SAAClient:
         """Register a callback function for specific message type"""
         callback_name = f"{self.client_uuid}-{message_type}"
         self.callbacks[callback_name] = callback
-        self.logger.debug(f"Registered callback: {callback_name}")
+        self.logger.debug("Registered callback for %s", message_type)
     
     def unregister_callback(self, message_type: str):
         """Unregister a callback function"""
         callback_name = f"{self.client_uuid}-{message_type}"
         if callback_name in self.callbacks:
             del self.callbacks[callback_name]
-            self.logger.debug(f"Unregistered callback: {callback_name}")
+            self.logger.debug("Unregistered callback for %s", message_type)
     
     async def close(self):
         """Close WebSocket connection"""
