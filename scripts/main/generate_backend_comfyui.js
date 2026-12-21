@@ -864,10 +864,8 @@ function applyControlnet(workflow, controlnet, workflowInfo){
             "end_at": slot.postEnd,
             "weight_type": "standard",
             "enabled": true,
-            "model": [
-              "44",
-              0
-            ],
+            // Insert before the base LoRA stack. Node 44 is refiner-only.
+            "model": workflow["34"].inputs.model,
             "image": [
               `${index}`,
               0
@@ -881,7 +879,7 @@ function applyControlnet(workflow, controlnet, workflowInfo){
 
         // Change model to IPA output
         workflow["34"]["inputs"]["model"] = [`${index + 1}`, 0];
-        workflow["20"]["inputs"]["model"] = [`${index + 1}`, 0];
+        // HiRes already points at the appropriate stack (34 or 39).
 
         // move to next
         index = index + 2;
@@ -896,10 +894,7 @@ function applyControlnet(workflow, controlnet, workflowInfo){
               "end_at": slot.postEnd,
               "weight_type": "standard",
               "enabled": true,
-              "model": [
-                "44",
-                0
-              ],
+              "model": workflow["39"].inputs.model,
               "image": [
                 `${index - 2}`,
                 0
@@ -913,7 +908,6 @@ function applyControlnet(workflow, controlnet, workflowInfo){
 
           // Change model refiner to IPA output
           workflow["39"]["inputs"]["model"] = [`${index}`, 0];
-          workflow["20"]["inputs"]["model"] = [`${index}`, 0];
           
           // move to next
           index = index + 1;
