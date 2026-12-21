@@ -1387,7 +1387,7 @@ export function createADetailer(apiInterface) {
                 // sam_detection_hint
                 mask_merge_invert: ad_mask_merge_invert, 
                 // feather
-                mask_blur:checkNumberInRange(ad_dilate_erode, 0, 100, 4, true),
+                mask_blur:checkNumberInRange(ad_mask_blur, 0, 100, 4, true),
                 // denoise
                 denoise: checkNumberInRange(ad_denoise, 0, 1, 0.4, false),
             };
