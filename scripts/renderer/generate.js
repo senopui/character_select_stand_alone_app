@@ -198,6 +198,7 @@ export function hashHiresSubmit(seed) {
         api: readComponentValue(globalThis.generate?.api_interface),
         model: readComponentValue(globalThis.dropdownList?.model),
         modelType: globalThis.globalSettings?.api_model_type || '',
+        promptPins: globalThis.globalSettings?.prompt_pinned_tags,
         width: readComponentValue(globalThis.generate?.width),
         height: readComponentValue(globalThis.generate?.height),
         landscape: readComponentValue(globalThis.generate?.landscape),
