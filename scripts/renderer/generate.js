@@ -1123,12 +1123,12 @@ export function createHiFix(randomSeed, apiInterface, brownColor, forceEnable = 
 }
 
 export function createRefiner(){
-    const refinerVpred = globalThis.refiner.vpred.getValue();        
+    const value = globalThis.refiner.vpred.getValue();
+    const lang = globalThis.cachedFiles.language[globalThis.globalSettings.language];
     let vPred = 0;
-    if(refinerVpred == globalThis.cachedFiles.language[globalThis.globalSettings.language].vpred_on)
-        vPred = 1;
-    else if(refinerVpred == globalThis.cachedFiles.language[globalThis.globalSettings.language].vpred_off)
-        vPred = 2;   
+    if (value === lang.vpred_on) vPred = 1;
+    else if (value === lang.vpred_on_zsnr) vPred = 2;
+    else if (value === lang.vpred_off) vPred = 3;
 
     const refiner = {
         enable: globalThis.generate.refiner.getValue(),
