@@ -873,7 +873,7 @@ async function init(){
             await setupWizard();
             await setupModelReloadToggle();
 
-            await callback_mySettingList(0, `settings.json`);  // Reload default settings
+            await callback_mySettingList(0, ['settings.json']);  // Reload default settings
         } else {
             doSwap(globalThis.globalSettings.rightToleft);   //default is right to left
 
