@@ -56,6 +56,7 @@ import { hiresCalculate } from './renderer/tools/hiresCalculation.js';
 import { set_prompt_textBox_Heights } from './renderer/components/componentsManager.js';
 import { resetAutoRetry } from './renderer/tools/autoRetry.js';
 import { setupUiLayout } from './renderer/uiLayout.js';
+import { applyCollapsedPanels } from './renderer/uiLayoutTabs.js';
 import { setupBounding } from './renderer/bounding.js';
 import { flushAiPromptNotice, setupAiPromptPanel, setAllAiTemplateModels } from './renderer/aiPromptPanel.js';
 
@@ -222,7 +223,7 @@ export async function setupLeftRight(SETTINGS, FILES, LANG) {
     }
     globalThis.bounding = setupBounding();
 
-    await setupUiLayout();
+    return setupUiLayout();
 }
 
 async function runGalleryImageSRDirect(scale) {
@@ -819,7 +820,7 @@ async function init(){
         await setupHeader(SETTINGS, FILES, LANG);
 
         // Init Left & Right
-        await setupLeftRight(SETTINGS, FILES, LANG);
+        const savedPanels = await setupLeftRight(SETTINGS, FILES, LANG);
         
         // Functons
         await createGenerate(SETTINGS, FILES, LANG);
@@ -885,6 +886,12 @@ async function init(){
             
             // reLoad slots stuff: LoRA, aDetailer
             flushSlots();
+            // Slot counts supply defaults only. Honor explicit layout choices
+            // just as a subsequent settings reload does.
+            if (savedPanels) applyCollapsedPanels({
+                'add-lora': savedPanels['add-lora'],
+                adetailer: savedPanels.adetailer,
+            });
 
             // set prompt textBox heights
             set_prompt_textBox_Heights();
