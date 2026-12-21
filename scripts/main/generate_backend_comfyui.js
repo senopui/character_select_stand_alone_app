@@ -138,6 +138,16 @@ function pruneWorkflowNodes(workflow, ids) {
   }
 }
 
+function setHiresSize(workflow, hifix) {
+  workflow["17"].inputs.HiResMultiplier = hifix.scale;
+  // Classic learned upscaling and the canvas use the same Mira rounding.
+  // Use the final dimensions for the PNG metadata and filename variables.
+  if (!isImageSRActive(hifix)) {
+    workflow["29"].inputs.width = ["17", 3];
+    workflow["29"].inputs.height = ["17", 4];
+  }
+}
+
 function imageSRProfileWithSkip(profile, skipColorTransfer, adetailer) {
   return {
     ...profile,
@@ -1747,8 +1757,7 @@ export class ComfyUI {
         // Connect to 2nd KSampler
         workflow["20"].inputs.latent_image = ["46", 0];        
       } else {
-        // Set Hires fix parameters
-        workflow["17"].inputs.HiResMultiplier = hifix.scale;
+        setHiresSize(workflow, hifix);
 
         // Set Hires fix model name
         workflow["27"].inputs.model_name = `${hifix.model}`;
@@ -2110,8 +2119,7 @@ export class ComfyUI {
           // Connect to 2nd KSampler
           workflow["20"].inputs.latent_image = ["58", 0];        
       } else {
-        // Set Hires fix parameters
-        workflow["17"].inputs.HiResMultiplier = hifix.scale;
+        setHiresSize(workflow, hifix);
 
         // Set Hires fix model name
         workflow["27"].inputs.model_name = `${hifix.model}`;
@@ -2311,8 +2319,7 @@ export class ComfyUI {
           // Connect to 2nd KSampler
           workflow["20"].inputs.latent_image = ["58", 0];        
       } else {
-        // Set Hires fix parameters
-        workflow["17"].inputs.HiResMultiplier = hifix.scale;
+        setHiresSize(workflow, hifix);
 
         // Set Hires fix model name
         workflow["27"].inputs.model_name = `${hifix.model}`;
