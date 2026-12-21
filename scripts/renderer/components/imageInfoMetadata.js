@@ -110,36 +110,33 @@ function parsePrompts(metadata, result) {
     return result;
 }
 
-function parseKeyValuePairs(input) {
-    const pairs = [];
-    let currentPair = '';
-    let braceCount = 0;
-    let inQuotes = false;
-
+// Split only between settings. Parenthesized groups, JSON arrays and
+// quoted values can all contain commas, colons or escaped quotes.
+export function parseKeyValuePairs(input) {
+    const pairs = [], closing = [];
+    const delimiters = new Map([['(', ')'], ['{', '}'], ['[', ']']]);
+    let quote = '', start = 0;
+    const add = end => {
+        const pair = input.slice(start, end).trim();
+        const colon = pair.indexOf(':');
+        if (colon > 0) pairs.push(pair.slice(0, colon).trim() + ': ' + pair.slice(colon + 1).trim());
+        start = end + 1;
+    };
     for (let i = 0; i < input.length; i++) {
-        const char = input[i];
-        if (char === '{' || char === '[') braceCount++;
-        else if (char === '}' || char === ']') braceCount--;
-        else if (char === '"' && input[i - 1] !== '\\') inQuotes = !inQuotes;
-
-        if (char === ',' && braceCount === 0 && !inQuotes) {
-        if (currentPair.trim()) pairs.push(currentPair.trim());
-        currentPair = '';
-        continue;
+        const c = input[i];
+        if (quote) {
+            if (c === '\\') i++;
+            else if (c === quote) quote = '';
+        } else if (c === '"' || (c === "'" && closing.length && /[\s:[{(,]/.test(input[i - 1]))) {
+            quote = c;
+        } else if (delimiters.has(c)) {
+            closing.push(delimiters.get(c));
+        } else if (closing.length && c === closing.at(-1)) {
+            closing.pop();
+        } else if (c === ',' && !closing.length) {
+            add(i);
         }
-        currentPair += char;
     }
-    if (currentPair.trim()) pairs.push(currentPair.trim());
-
-    return pairs
-        .map(pair => {
-        const colonIndex = pair.indexOf(':');
-        if (colonIndex === -1) return null;
-        const key = pair.slice(0, colonIndex).trim();
-        const value = pair.slice(colonIndex + 1).trim();
-        return `${key}: ${value}`;
-        })
-        .filter(Boolean);
+    add(input.length);
+    return pairs;
 }
-
-
