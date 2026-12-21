@@ -142,13 +142,6 @@ function pruneWorkflowNodes(workflow, ids) {
   }
 }
 
-function imageSRProfileWithSkip(profile, skipColorTransfer, adetailer) {
-  return {
-    ...profile,
-    skipColorTransfer: skipColorTransfer && !hasActiveADetailer(adetailer),
-  };
-}
-
 function normalizeLoraName(name) {
   return String(name || '').replaceAll('\\', '/');
 }
@@ -728,10 +721,6 @@ function applyNativeLoraStacks(workflow, generateData = {}) {
   return workflow;
 }
 
-function hasActiveADetailer(adetailers) {
-  return Array.isArray(adetailers) && adetailers.some((item) => item?.mask_filter_method !== 'Off');
-}
-
 function extractPreviewImage(buf) {
     if (!buf || buf.length < 12) {
         return null;
@@ -1170,10 +1159,10 @@ function applyControlnet(workflow, controlnet, workflowInfo){
 }
 
 function applyADetailer(workflow, adetailers, workflowInfo) {
-  const {startIndex, refiner, hiresFix, imageNode, vaeNode} = workflowInfo;
+  const {startIndex, refiner, imageNode, vaeNode} = workflowInfo;
   let index =startIndex + 1;
   const modelUSE = refiner?43:45; // 45: default   43: refiner
-  let imageVAED = imageNode ?? (hiresFix?28:6);
+  let imageVAED = imageNode ?? workflow["29"].inputs.images[0];
   const vaeLink = vaeNode ? [`${vaeNode}`, 0] : [`${modelUSE}`, 2];
   const randomSeed = globalThis.crypto.getRandomValues(new Uint32Array(1))[0]; // 4294967296 = 2^32
 
@@ -1308,9 +1297,9 @@ function applyADetailer(workflow, adetailers, workflowInfo) {
 }
 
 function applyADetailerUnet(workflow, adetailers, workflowInfo) {
-  const {startIndex, model, clip, vae, hiresFix, colorTransfer=28, normalVae=6, imageNode} = workflowInfo;
+  const {startIndex, model, clip, vae, imageNode} = workflowInfo;
   let index = startIndex + 1;
-  let imageVAED = imageNode ?? (hiresFix?colorTransfer:normalVae); 
+  let imageVAED = imageNode ?? workflow["29"].inputs.images[0];
   const randomSeed = globalThis.crypto.getRandomValues(new Uint32Array(1))[0]; // 4294967296 = 2^32
 
   for(const adetailer of adetailers) {
@@ -2089,18 +2078,16 @@ class ComfyUI {
       ref_neg:    40,
       hiresFix:   hifix.enable
     };
-    const { workflowCN, indexCN } = applyControlnet(workflow, controlnet, workflowInfo);
+    const { indexCN } = applyControlnet(workflow, controlnet, workflowInfo);
 
     workflowInfo = {
       startIndex: indexCN,
-      refiner:    refinerActive,
-      hiresFix:   hifix.enable
+      refiner:    refinerActive
     };
-    workflow = applyADetailer(workflowCN, adetailer, workflowInfo);
 
     if (!hifix.enable) {
       pruneWorkflowNodes(workflow, [25, 27, 19, 20, 18, 28, 46]);
-    } else if (skipColorTransfer && !hasActiveADetailer(adetailer)) {
+    } else if (skipColorTransfer) {
       pruneWorkflowNodes(workflow, [28]);
     }
 
@@ -2111,8 +2098,9 @@ class ComfyUI {
     applyImageSRHifix(
       workflow,
       hifix,
-      imageSRProfileWithSkip(CHECKPOINT_HIFIX_IMAGESR_PROFILE, skipColorTransfer, adetailer)
+      { ...CHECKPOINT_HIFIX_IMAGESR_PROFILE, skipColorTransfer }
     );
+    workflow = applyADetailer(workflow, adetailer, workflowInfo);
 
     return applyNativeLoraStacks(workflow, generateData);
   }
@@ -2240,19 +2228,17 @@ class ComfyUI {
       startIndex: 62,
       model:      51,
       clip:       50,
-      vae:        52,
-      colorTransfer: 58,
-      hiresfix:   hifix.enable
+      vae:        52
     };
 
-    workflow = applyADetailerUnet(workflow, adetailer, workflowInfo);
     applySageFp16Switch(workflow, '51', generateData?.forge_dtype);
     const skipCt = hifix.enable && hifix.colorTransfer === 'None';
     applyImageSRHifix(
       workflow,
       hifix,
-      imageSRProfileWithSkip(UNET_HIFIX_IMAGESR_PROFILE, skipCt, adetailer)
+      { ...UNET_HIFIX_IMAGESR_PROFILE, skipColorTransfer: skipCt }
     );
+    workflow = applyADetailerUnet(workflow, adetailer, workflowInfo);
     return applyNativeLoraStacks(workflow, generateData);
   }
 
@@ -2452,18 +2438,16 @@ class ComfyUI {
       ref_neg:    40,
       hiresFix:   hifix.enable
     };
-    const { workflowCN, indexCN } = applyControlnet(workflow, controlnet, workflowInfo);
+    const { indexCN } = applyControlnet(workflow, controlnet, workflowInfo);
 
     workflowInfo = {
       startIndex: indexCN,
-      refiner:    refinerActive,
-      hiresFix:   hifix.enable
+      refiner:    refinerActive
     };
-    workflow = applyADetailer(workflowCN, adetailer, workflowInfo);
 
     if (!hifix.enable) {
       pruneWorkflowNodes(workflow, [25, 27, 19, 20, 18, 28, 58]);
-    } else if (skipColorTransfer && !hasActiveADetailer(adetailer)) {
+    } else if (skipColorTransfer) {
       pruneWorkflowNodes(workflow, [28]);
     }
 
@@ -2474,8 +2458,9 @@ class ComfyUI {
     applyImageSRHifix(
       workflow,
       hifix,
-      imageSRProfileWithSkip(REGIONAL_HIFIX_IMAGESR_PROFILE, skipColorTransfer, adetailer)
+      { ...REGIONAL_HIFIX_IMAGESR_PROFILE, skipColorTransfer }
     );
+    workflow = applyADetailer(workflow, adetailer, workflowInfo);
 
     return applyNativeLoraStacks(workflow, generateData);
   }
@@ -2637,25 +2622,23 @@ class ComfyUI {
       startIndex: 63,
       model:      59,
       clip:       60,
-      vae:        61,
-      colorTransfer: 28,
-      hiresFix:   hifix.enable
+      vae:        61
     };
 
-    workflow = applyADetailerUnet(workflow, adetailer, workflowInfo);
     applySageFp16Switch(workflow, '59', generateData?.forge_dtype);
 
     if (!hifix.enable) {
       pruneWorkflowNodes(workflow, [25, 27, 62, 20, 63, 28]);
-    } else if (skipColorTransfer && !hasActiveADetailer(adetailer)) {
+    } else if (skipColorTransfer) {
       pruneWorkflowNodes(workflow, [28]);
     }
 
     applyImageSRHifix(
       workflow,
       hifix,
-      imageSRProfileWithSkip(REGIONAL_UNET_HIFIX_IMAGESR_PROFILE, skipColorTransfer, adetailer)
+      { ...REGIONAL_UNET_HIFIX_IMAGESR_PROFILE, skipColorTransfer }
     );
+    workflow = applyADetailerUnet(workflow, adetailer, workflowInfo);
 
     return applyNativeLoraStacks(workflow, generateData);
   }
@@ -2806,7 +2789,7 @@ class ComfyUI {
     applyImageSRHifix(
       workflow,
       hifix,
-      imageSRProfileWithSkip(HIRES_FROM_IMAGE_IMAGESR_PROFILE, skipColorTransfer, [])
+      { ...HIRES_FROM_IMAGE_IMAGESR_PROFILE, skipColorTransfer }
     );
 
     return applyNativeLoraStacks(workflow, generateData);
@@ -2946,7 +2929,6 @@ class ComfyUI {
         model: '34',
         clip: 50,
         vae: 52,
-        hiresFix: false,
         imageNode: '1'
       });
     } else {
@@ -2966,7 +2948,6 @@ class ComfyUI {
       workflow = applyADetailer(workflow, adetailer, {
         startIndex: 60,
         refiner: false,
-        hiresFix: false,
         imageNode: '1',
         vaeNode
       });
