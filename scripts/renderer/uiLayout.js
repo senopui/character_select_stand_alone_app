@@ -1811,8 +1811,9 @@ export async function setupUiLayout() {
         setupFullWidthScroll();
         handlesBound = true;
     }
-    await applySavedLayout();
+    const saved = await applySavedLayout();
     updateUiLayoutLanguage();
     syncFullWidthBehavior();
+    return saved?.layout?.collapsed;
 }
 
