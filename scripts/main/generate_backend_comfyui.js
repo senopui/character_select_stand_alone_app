@@ -822,6 +822,8 @@ function sendPreviewFrame(backend, data) {
 function applyControlnet(workflow, controlnet, workflowInfo){
   let {startIndex, now_pos, now_neg, refiner, ref_pos, ref_neg, hiresFix} = workflowInfo;
   let index = startIndex;
+  // A text encoder has one output. A preceding control returns the negative conditioning on port 1.
+  const negativePort = id => workflow[id]?.class_type === 'ControlNetApplyAdvanced' ? 1 : 0;
 
   if (Array.isArray(controlnet)) {
     let ipaActived = false;
@@ -957,7 +959,7 @@ function applyControlnet(workflow, controlnet, workflowInfo){
             ],
             "negative": [
               `${now_neg}`,
-              0
+              negativePort(now_neg)
             ],
             "control_net": [
               `${index+2}`,
@@ -1000,7 +1002,7 @@ function applyControlnet(workflow, controlnet, workflowInfo){
               ],
               "negative": [
                 `${ref_neg}`,
-                0
+                negativePort(ref_neg)
               ],
               "control_net": [
                 `${index-4+1}`,
@@ -1069,7 +1071,7 @@ function applyControlnet(workflow, controlnet, workflowInfo){
             ],
             "negative": [
               `${now_neg}`,
-              0
+              negativePort(now_neg)
             ],
             "control_net": [
               `${index+1}`,
@@ -1112,7 +1114,7 @@ function applyControlnet(workflow, controlnet, workflowInfo){
               ],
               "negative": [
                 `${ref_neg}`,
-                0
+                negativePort(ref_neg)
               ],
               "control_net": [
                 `${index-3+1}`,
