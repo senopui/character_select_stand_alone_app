@@ -676,7 +676,7 @@ class SAAClient:
             ws_status = "closed" if (not self.ws or self.ws.close_code is not None) else "active"
             self.logger.error(f"Message timeout [{message_with_id.get('type')} - {method}] ID={msg_id}")
             self.logger.error(f"  Wait time: {self.timeout}s | WebSocket status: {ws_status}")
-            raise RuntimeError(f"Message timeout (ID: {msg_id}, method: {method}, wait: {self.timeout}s)")
+            raise
         except Exception as e:
             if msg_id in self.pending_messages:
                 del self.pending_messages[msg_id]
@@ -761,6 +761,7 @@ class ProgressCallback:
                 try:
                     with open(self.output_file, "wb") as f:
                         f.write(base64.b64decode(image_base64))
+                    self.client.generation_completed.set()
                     self.logger.info(f"Image saved to: {self.output_file}")
                 except Exception as e:
                     self.logger.error(f"Failed to save image: {e}")
@@ -881,12 +882,16 @@ async def generate_image(config: GenerationConfig, logger: logging.Logger) -> in
             "type": "API",
             "method": method,
             "params": [packet, config.regional, config.skeleton_key]
-        }, allow_reconnect=False)        
-        logger.info(f"Generation result: {result.get('value')}")
-        
-        # Wait a bit for final callback
-        await asyncio.sleep(2)
-        
+        }, allow_reconnect=False)
+        # The host sends its image callback before the ordered RPC reply.
+        # An error string or a failed output write must fail the command.
+        if not result or result.get("value") != "Success":
+            logger.error("Generation failed: %s", (result or {}).get("value") or (result or {}).get("error"))
+            return ExitCode.GENERATION_ERROR.value
+        if not client.generation_completed.is_set():
+            logger.error("SAA did not deliver a saved image")
+            return ExitCode.GENERATION_ERROR.value
+
         # Output base64 if requested
         if config.output_base64 and client.generated_image_base64:
             print("\n" + "="*50)
@@ -906,8 +911,9 @@ async def generate_image(config: GenerationConfig, logger: logging.Logger) -> in
     except Exception as e:
         logger.error(f"Error occurred: {e}", exc_info=True)
         return ExitCode.UNKNOWN_ERROR.value
-    #finally:
-        #await client.close()
+    finally:
+        client.should_close = True
+        await client.close()
 
 
 async def fetch_host_ai_settings(client: SAAClient, logger: logging.Logger) -> Dict:
