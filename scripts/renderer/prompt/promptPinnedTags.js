@@ -1,5 +1,6 @@
 import { formatTagForPrompt, unescapePromptEscapes } from './tagFormat.js';
-import { findWeightGroups, groupToColorKey, groupToShell } from './promptSerialize.js';
+import { isLiteral } from './promptLiterals.js';
+import { findWeightGroups, groupToColorKey, groupToShell, splitTopLevelCommas } from './promptSerialize.js';
 
 export { unescapePromptEscapes } from './tagFormat.js';
 
@@ -134,7 +135,7 @@ export function resolvePinnedFromSelection(rawText, lookupResult = null) {
 
     const unescaped = unescapePromptEscapes(original);
     const looked = lookupResult && typeof lookupResult === 'object' ? lookupResult : null;
-    if (looked?.prompt) {
+    if (looked?.prompt && !isLiteral(original)) {
         const catalogRaw = String(looked.prompt).replaceAll('_', ' ');
         const formattedCatalog = formatTagForPrompt(looked.prompt);
         const formattedSelection = formatTagForPrompt(unescaped.replaceAll('_', ' '));
@@ -166,19 +167,7 @@ export function serializePinnedItem(item) {
     if (!text) {
         return '';
     }
-    const parts = [];
-    let depth = 0;
-    let start = 0;
-    for (let i = 0; i < text.length; i += 1) {
-        const ch = text[i];
-        if (ch === '(') depth += 1;
-        else if (ch === ')') depth = Math.max(0, depth - 1);
-        else if (ch === ',' && depth === 0) {
-            parts.push(text.slice(start, i).trim());
-            start = i + 1;
-        }
-    }
-    parts.push(text.slice(start).trim());
+    const parts = splitTopLevelCommas(text);
     const body = parts.filter(Boolean).map((part) => formatTagForPrompt(part)).filter(Boolean).join(', ');
     if (!body) {
         return '';

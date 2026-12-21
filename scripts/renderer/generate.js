@@ -4,6 +4,7 @@ import { seartGenerateRegional, composeRegionalFullPromptPreview } from './gener
 import { startGenerateMiraITU } from './generate_miraITU.js';
 import { sendWebSocketMessage } from '../webserver/front/wsRequest.js';
 import { setADetailerModelList } from './slots/myADetailerSlot.js';
+import { protectLiterals } from './prompt/promptLiterals.js';
 import { processRandomString } from './tools/nestedBraceParsing.js';
 import { convertToMultipleOfNFloor, checkNumberInRange } from './tools/numbers.js';
 import { setQueueAutoStart } from './callbacks.js';
@@ -24,7 +25,7 @@ import {
     normalizeViewTagItems,
     resolveRandomViewTag,
 } from './prompt/viewTags.js';
-import { serializePromptTextFast } from './prompt/promptSerialize.js';
+import { serializePromptTextFast, serializeExclusionRules } from './prompt/promptSerialize.js';
 import { ocSlotRawPrompt } from './prompt/characterSlots.js';
 import { getPromptTextColor } from './prompt/promptTagMode.js';
 import {
@@ -635,7 +636,7 @@ function getPrompts(characters, views, ai='', apiInterface = 'None', loop=-1, se
     const {BOP, BOC, EOC, EOP} = getCustomJSON(loop, seed);
     const {tmpPositivePrompt, tmpPositivePromptColored} = appendPrompts(characters, views, ai, BOP, BOC, EOC, EOP); 
 
-    const exclude = readPromptSerialized(globalThis.prompt.exclude);
+    const exclude = serializeExclusionRules(globalThis.prompt.exclude?.getValue?.());
     const {positivePrompt, positivePromptColored} = filterPrompts(tmpPositivePrompt, tmpPositivePromptColored, exclude);
     const loraPromot = getLoRAs(apiInterface);
     return {pos:positivePrompt, posc:positivePromptColored, lora:loraPromot}
@@ -879,7 +880,9 @@ export function getLoRAs(apiInterface) {
 }
 
 
-export async function replaceWildcardsAsync(pos, seed) {
+export async function replaceWildcardsAsync(input, seed) {
+    const { text, restore } = protectLiterals(input);
+    let pos = text;
     const wildcardRegex = /__([a-zA-Z0-9_-]+)__/g;
     const wildcardRandom = !!globalThis.generate?.wildcard_random?.getValue?.();
 
@@ -902,7 +905,7 @@ export async function replaceWildcardsAsync(pos, seed) {
     for (let index = 0; index < matches.length; index++) {
         pos = pos.replaceAll(new RegExp(`__${matches[index]}__`, 'g'), `${replacements[index]}`);
     }
-    return pos;
+    return restore(pos);
 }
 
 function resolveWildcardExpandSeed(baseSeed) {

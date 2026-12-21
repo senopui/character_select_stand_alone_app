@@ -1,6 +1,9 @@
 ////////////////////////////////////////////////////////////////////////////////
 // Helper Function: Escape special characters for Regular Expressions
 ////////////////////////////////////////////////////////////////////////////////
+import { isJsonPrompt, protectLiterals, syntaxMask } from './promptLiterals.js';
+import { splitTopLevelCommas } from './promptSerialize.js';
+
 function escapeRegExp(text) {
     return text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
@@ -43,14 +46,14 @@ function cleanPromptText(text) {
 ////////////////////////////////////////////////////////////////////////////////
 // eslint-disable-next-line sonarjs/cognitive-complexity
 function processExcludedTags(text, excludeList) {
-    if (!text || !excludeList.length) return text;
+    if (!text || !excludeList.length || isJsonPrompt(text.replace(/^\[color=[^\]]+\]|\[\/color\]$/g, ''))) return text;
 
     const replacementItems = []; // [{ target, replacement }]
     const removalTags = [];       // [ tag ]
 
     // 1. Categorize excludeList items into replacements and removals
     for (const item of excludeList) {
-        if (item.includes(':')) {
+        if (syntaxMask(item).includes(':')) {
             const parts = item.split(':');
             const target = normalizeTag(parts[0]);
             const replacement = parts.slice(1).join(':').trim(); // Support replacements that might contain colons
@@ -65,7 +68,8 @@ function processExcludedTags(text, excludeList) {
         }
     }
 
-    let resultText = text;
+    const literals = protectLiterals(text);
+    let resultText = literals.text;
 
     // 2. Perform Tag Replacements (Sorted by target length descending)
     if (replacementItems.length > 0) {
@@ -96,17 +100,15 @@ function processExcludedTags(text, excludeList) {
     }
 
     // 4. Clean up structural artifacts (isolated commas and spaces left after removal/replacement)
-    return cleanPromptText(resultText);
+    const inserted = protectLiterals(resultText);
+    return literals.restore(inserted.restore(cleanPromptText(inserted.text)));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 // Exported Entry Function
 ////////////////////////////////////////////////////////////////////////////////
 export function filterPrompts(positivePrompt, positivePromptColored, exclude) {
-    const excludeList = exclude
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean);
+    const excludeList = splitTopLevelCommas(exclude);
 
     if (excludeList.length === 0) {
         return { positivePrompt, positivePromptColored };

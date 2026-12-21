@@ -14,7 +14,7 @@ import {
 } from './prompt/aliasCanonicalize.js';
 import { readForgeDtypeSettings } from '../main/sageFp16Switch.js';
 import { validateImageSRBeforeGenerate } from './tools/validateImageSR.js';
-import { serializePromptTextFast } from './prompt/promptSerialize.js';
+import { serializePromptTextFast, serializeExclusionRules } from './prompt/promptSerialize.js';
 import { getPromptTextColor } from './prompt/promptTagMode.js';
 import {
     joinPromptBox,
@@ -160,7 +160,7 @@ function getPrompts(character_left, character_right, views, ai='', apiInterface 
     let positive = readPromptSerialized(globalThis.prompt.positive, 'positive').trim();
     let positiveR = readPromptSerialized(globalThis.prompt.positive_right, 'positive_right').trim();
     let aiPrompt = ai.trim();
-    const exclude = readPromptSerialized(globalThis.prompt.exclude);
+    const exclude = serializeExclusionRules(globalThis.prompt.exclude?.getValue?.());
 
     if (common) {
         const trimmedCommon = common.trim();

@@ -1,3 +1,4 @@
+import { isJsonPrompt, syntaxMask } from './promptLiterals.js';
 import { formatTagForPrompt } from './tagFormat.js';
 
 export const WEIGHT_MAX = 10;
@@ -78,11 +79,12 @@ export function groupToColorKey(group) {
 
 export function splitTopLevelCommas(body) {
     const text = String(body || '');
+    const mask = syntaxMask(text);
     const parts = [];
     let depth = 0;
     let start = 0;
     for (let i = 0; i < text.length; i += 1) {
-        const ch = text[i];
+        const ch = mask[i];
         if (ch === '(') {
             depth += 1;
         } else if (ch === ')') {
@@ -101,12 +103,12 @@ export function splitTopLevelCommas(body) {
  * Nested-paren aware; skips overlaps (keeps earlier/longer spans).
  */
 // eslint-disable-next-line sonarjs/cognitive-complexity
-export function findWeightGroups(value) {
+export function findWeightGroups(value, mask = syntaxMask(String(value || ''))) {
     const text = String(value || '');
     const candidates = [];
     const re = /:(\d+(?:\.\d+)?)\s*\)/g;
     let match;
-    while ((match = re.exec(text)) !== null) {
+    while ((match = re.exec(mask)) !== null) {
         const weight = Number.parseFloat(match[1]);
         if (!(weight > 0 && weight <= WEIGHT_MAX)) {
             continue;
@@ -116,7 +118,7 @@ export function findWeightGroups(value) {
         let depth = 0;
         let open = -1;
         for (let i = colonPos - 1; i >= 0; i -= 1) {
-            const ch = text[i];
+            const ch = mask[i];
             if (ch === ')') {
                 depth += 1;
             } else if (ch === '(') {
@@ -170,38 +172,40 @@ function pushTextNode(nodes, value, start, end) {
  */
 export function parsePromptStructure(value) {
     const text = String(value || '');
-    const weights = findWeightGroups(text);
+    if (isJsonPrompt(text)) return [{ type: 'text', start: 0, end: text.length, text }];
+    const mask = syntaxMask(text);
+    const weights = findWeightGroups(text, mask);
     const nodes = [];
     let cursor = 0;
     for (const group of weights) {
         if (group.start > cursor) {
-            splitPlainRegion(text, cursor, group.start, nodes);
+            splitPlainRegion(text, mask, cursor, group.start, nodes);
         }
         nodes.push(group);
         cursor = group.end;
     }
     if (cursor < text.length) {
-        splitPlainRegion(text, cursor, text.length, nodes);
+        splitPlainRegion(text, mask, cursor, text.length, nodes);
     }
     return nodes;
 }
 
 // eslint-disable-next-line sonarjs/cognitive-complexity
-function splitPlainRegion(value, from, to, nodes) {
+function splitPlainRegion(value, mask, from, to, nodes) {
     let i = from;
     while (i < to) {
-        if (value[i] === '\n') {
+        if (mask[i] === '\n') {
             nodes.push({ type: 'newline', start: i, end: i + 1, text: '\n' });
             i += 1;
             continue;
         }
-        if (value[i] === ',') {
+        if (mask[i] === ',') {
             nodes.push({ type: 'comma', start: i, end: i + 1, text: ',' });
             i += 1;
             continue;
         }
         let j = i + 1;
-        while (j < to && value[j] !== ',' && value[j] !== '\n') {
+        while (j < to && mask[j] !== ',' && mask[j] !== '\n') {
             j += 1;
         }
         // Keep leading/trailing spaces inside the segment text for round-trip;
@@ -417,8 +421,7 @@ export function serializePromptTextSync(value, ctx) {
 
 /**
  * Generate-time serialize without async lookup: every comma/newline segment is
- * treated as a tag token for formatting; free-prose segments without commas
- * still pass through formatTagForPrompt harmlessly.
+ * treated as a tag token except protected literals and complete JSON prompts.
  */
 export function serializePromptTextFast(value) {
     const structure = parsePromptStructure(value);
@@ -435,4 +438,15 @@ export function serializePromptTextFast(value) {
         return node;
     });
     return serializePromptNodes(normalized);
+}
+
+// An exclusion uses a colon as an operator. Preserve the operator even when
+// normal tag formatting converts a category prefix or underscore to a space.
+export function serializeExclusionRules(value) {
+    return splitTopLevelCommas(value).map(rule => {
+        const mask = syntaxMask(rule);
+        const i = mask.indexOf(':');
+        if (i < 1 || /[()]/.test(mask.slice(0, i))) return serializePromptTextFast(rule);
+        return serializePromptTextFast(rule.slice(0, i)) + ':' + serializePromptTextFast(rule.slice(i + 1));
+    }).join(', ');
 }

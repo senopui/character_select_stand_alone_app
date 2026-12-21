@@ -1,3 +1,5 @@
+import { isLiteral } from './promptLiterals.js';
+
 /**
  * Strip one level of prompt escapes: \( → ( , \) → ) , \\ → \ .
  */
@@ -46,7 +48,7 @@ function formatSuggestion(suggestion) {
     const withoutHeat = suggestion.replace(/\s\(\d+\)$/, '');
 
     // AS IS: wildcards like __my_special_tag__
-    if (/^__.*__$/.test(withoutHeat)) {
+    if (isLiteral(withoutHeat) || /^__.*__$/.test(withoutHeat)) {
         return withoutHeat;
     }
 
@@ -78,7 +80,7 @@ export function formatTagForPrompt(promptText) {
         return formatSuggestion(promptMatch[1]);
     }
     // :3 or 3:
-    if (raw.startsWith(':') || raw.endsWith(':')) {
+    if (isLiteral(raw) || raw.startsWith(':') || raw.endsWith(':')) {
         return raw;
     }
     // 1:1, 4:3, 16:9 ....

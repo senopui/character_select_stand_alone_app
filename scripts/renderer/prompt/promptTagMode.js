@@ -1,4 +1,5 @@
 import { sendWebSocketMessage } from '../../webserver/front/wsRequest.js';
+import { isLiteral } from './promptLiterals.js';
 import { setupSlider } from '../components/mySlider.js';
 import {
     classifyPromptNodes,
@@ -502,7 +503,7 @@ export async function translateAtCaretOrSelection(textbox) {
 
     const pinRange = async (start, end) => {
         const trimmed = trimRange(value, start, end);
-        if (!trimmed.text || /^__.*__$/.test(trimmed.text)) {
+        if (!trimmed.text || isLiteral(trimmed.text) || /^__.*__$/.test(trimmed.text)) {
             return false;
         }
         const looked = await lookupPromptTag(trimmed.text);

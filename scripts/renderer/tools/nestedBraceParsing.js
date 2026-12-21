@@ -1,3 +1,5 @@
+import { isJsonPrompt, protectLiterals } from '../prompt/promptLiterals.js';
+
 const maximumDepth = 4;
 const maxIterations = 1000; // Prevent infinite loops
 
@@ -203,6 +205,12 @@ export function processRandomString(input, seed = null) {
         return input;
     }
 
+    if (isJsonPrompt(input.replace(/^\[color=[^\]]+\]|\[\/color\]$/g, ''))) return input;
+    const { text, restore } = protectLiterals(input);
+    return restore(expandChoices(text, seed));
+}
+
+function expandChoices(input, seed) {
     // Check if braces are properly matched
     if (!validateBraces(input)) {
         console.error('Error: Braces are not matched, in wrong order, or exceed maximum nesting depth of ', maximumDepth);

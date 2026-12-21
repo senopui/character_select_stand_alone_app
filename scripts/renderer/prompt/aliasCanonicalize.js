@@ -1,3 +1,4 @@
+import { isLiteral } from './promptLiterals.js';
 import { parsePromptStructure } from './promptSerialize.js';
 import { formatTagForPrompt } from './tagFormat.js';
 import { lookupPromptTag } from './promptTagMode.js';
@@ -8,7 +9,7 @@ function normKey(text) {
 
 function shouldSkipToken(text) {
     const s = String(text || '').trim();
-    if (!s) {
+    if (!s || isLiteral(s)) {
         return true;
     }
     if (/^<[^<>\r\n]+>$/.test(s)) {

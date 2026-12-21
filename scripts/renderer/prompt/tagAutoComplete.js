@@ -8,6 +8,7 @@ import {
 import { boxKeyFromTextarea } from './promptPinnedTags.js';
 import { decorateSuggestionCategories, findWeightGroups } from './promptSerialize.js';
 
+import { isLiteral } from './promptLiterals.js';
 export { formatTagForPrompt } from './tagFormat.js';
 export { extractTargetText, translateAtCaretOrSelection, pinSelectionAsTag } from './promptTagMode.js';
 
@@ -313,7 +314,7 @@ export function setupSuggestionSystem() {
             if (!raw) {
                 return;
             }
-            if (!/^__.*__$/.test(raw) && !raw.startsWith(':') && !raw.endsWith(':') && !/^\d+:\d+$/.test(raw)) {
+            if (!isLiteral(raw) && !/^__.*__$/.test(raw) && !raw.startsWith(':') && !raw.endsWith(':') && !/^\d+:\d+$/.test(raw)) {
                 raw = raw.replaceAll('_', ' ');
             }
 
