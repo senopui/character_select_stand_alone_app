@@ -1466,6 +1466,16 @@ function applyMossSkipLayer(workflow, modelNodeId, loraNodeId, skipLayer, skipNo
   workflow[loraNodeId].inputs.model = [nodeId, 0];
 }
 
+// Preserve historical hints. For new case variants require a vpred token
+// in the file itself, optionally followed by a version such as v30 or 04.
+function usesVPrediction(mode, model) {
+  if (mode !== 0) return mode === 1 || mode === 2;
+  if (typeof model !== 'string') return false;
+  if (model.includes('vPred') || model.includes('VPR')) return true;
+  const name = model.split(/[\\/]/).pop();
+  return /(?:^|[^a-z0-9])vpred(?:iction)?(?=$|[^a-z0-9]|v?\d)/i.test(name);
+}
+
 export class ComfyUI {
   constructor(clientID) {
     this.clientID = clientID;
@@ -1638,7 +1648,7 @@ export class ComfyUI {
     }
 
     // vPred
-    if((vpred === 0 && (model.includes('vPred') || model.includes('VPR'))) || vpred === 1 || vpred === 2) {            
+    if (usesVPrediction(vpred, model)) {
       workflow["35"].inputs.sampling = "v_prediction";
       workflow["44"].inputs.sampling = "v_prediction";
       if(vpred === 2) {
@@ -1651,7 +1661,7 @@ export class ComfyUI {
       // Set refiner model name
       workflow["43"].inputs.ckpt_name = refiner.model;
       workflow["44"].inputs.zsnr = refiner.vpred === 2;
-      if((refiner.vpred === 0 && (refiner.model.includes('vPred') || refiner.model.includes('VPR'))) || refiner.vpred === 1 || refiner.vpred === 2) {
+      if (usesVPrediction(refiner.vpred, refiner.model)) {
         workflow["44"].inputs.sampling = "v_prediction";
       } else {
         workflow["44"].inputs.sampling = "eps";
@@ -1969,7 +1979,7 @@ export class ComfyUI {
     }
 
     // vPred
-    if((vpred === 0 && (model.includes('vPred') || model.includes('VPR'))) || vpred === 1 || vpred === 2) {
+    if (usesVPrediction(vpred, model)) {
         workflow["35"].inputs.sampling = "v_prediction";
         workflow["44"].inputs.sampling = "v_prediction";
         if(vpred === 2) {
@@ -1982,7 +1992,7 @@ export class ComfyUI {
         // Set refiner model name
         workflow["43"].inputs.ckpt_name = refiner.model;
         workflow["44"].inputs.zsnr = refiner.vpred === 2;
-        if((refiner.vpred === 0 && (refiner.model.includes('vPred') || refiner.model.includes('VPR'))) || refiner.vpred === 1 || refiner.vpred === 2) {
+        if (usesVPrediction(refiner.vpred, refiner.model)) {
           workflow["44"].inputs.sampling = "v_prediction";
         } else {
           workflow["44"].inputs.sampling = "eps";
@@ -2445,7 +2455,7 @@ export class ComfyUI {
         workflow['29'].inputs.modelname = model;
       }
 
-      if ((vpred === 0 && (model?.includes('vPred') || model?.includes('VPR'))) || vpred === 1 || vpred === 2) {
+      if (usesVPrediction(vpred, model)) {
         workflow['35'].inputs.sampling = 'v_prediction';
         if (vpred === 2) {
           workflow['35'].inputs.zsnr = true;
@@ -2781,7 +2791,7 @@ export class ComfyUI {
 
     // VPRED
     workflow["6"].inputs.ckpt_name = model;
-    if((vpred === 0 && (model.includes('vPred') || model.includes('VPR'))) || vpred === 1 || vpred === 2) {
+    if (usesVPrediction(vpred, model)) {
         workflow["17"].inputs.sampling = "v_prediction";
         if(vpred === 2) {
           workflow["17"].inputs.zsnr = true;
