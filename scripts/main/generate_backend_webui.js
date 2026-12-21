@@ -104,8 +104,11 @@ function applyControlnet(payload, controlnet){
         // Forge
         controlNetArg["control_mode"] = "Balanced";
         controlNetArg["resize_mode"] = "Just Resize";
-        controlNetArg["threshold_a"] = 0.5;
-        controlNetArg["threshold_b"] = 0.5;
+        // Canny uses integer intensity thresholds. Match the preview and
+        // the defaults in ControlNet, Forge and comfyui_controlnet_aux.
+        const canny = controlNetArg.module === 'canny';
+        controlNetArg["threshold_a"] = canny ? 100 : 0.5;
+        controlNetArg["threshold_b"] = canny ? 200 : 0.5;
         controlNetArg["hr_option"] = "Both";
         controlNetArg["pixel_perfect"] = true;
 
@@ -1861,8 +1864,8 @@ async function runWebUI_ControlNet(generateData) {
             "controlnet_module": generateData.controlNet,
             "controlnet_input_images": [generateData.imageData],
             "controlnet_processor_res": generateData.outputResolution,
-            "controlnet_threshold_a": 64,
-            "controlnet_threshold_b": 64,
+            "controlnet_threshold_a": generateData.controlNet === 'canny' ? 100 : 64,
+            "controlnet_threshold_b": generateData.controlNet === 'canny' ? 200 : 64,
             "controlnet_masks": [],
             "low_vram": false
         };
